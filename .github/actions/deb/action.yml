@@ -18,7 +18,12 @@ runs:
       run: |
         test "$(dpkg --print-architecture)" = "$ARCH"
         apt-get update
-        apt-get install -y --no-install-recommends build-essential dpkg-dev debhelper systemd
+        apt-get install -y --no-install-recommends build-essential dpkg-dev debhelper systemd libsbc-dev pkg-config
+    - name: Exercise the system SBC codec and audio framing on the target architecture
+      shell: bash
+      run: |
+        pkg-config --modversion sbc
+        cargo test --locked --all-features --bin ht2usrp -- sbc:: audio::
     - name: Check tag handling and build two versions
       shell: bash
       env:

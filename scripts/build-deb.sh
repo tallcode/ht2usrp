@@ -22,7 +22,7 @@ version=${tag#v}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/src"
-cp -a Cargo.toml Cargo.lock Makefile LICENSE README.md README.en.md docs \
+cp -a Cargo.toml Cargo.lock build.rs Makefile LICENSE README.md README.en.md docs \
     ht2usrp.service debian config src tests "$work/src/"
 export CARGO_TARGET_DIR="$root/target/deb"
 (

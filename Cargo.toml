@@ -7,6 +7,9 @@ edition = "2021"
 rust-version = "1.87"
 publish = false
 
+[build-dependencies]
+pkg-config = "0.3"
+
 [dependencies]
 anyhow = "1"
 futures-lite = { version = "2", default-features = false, features = ["std"] }

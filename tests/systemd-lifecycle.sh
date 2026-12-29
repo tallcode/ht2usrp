@@ -20,7 +20,11 @@ wait_for() {
 }
 trap 'journalctl -u "$unit" -b --no-pager -n 45 >&2' ERR
 
-dpkg -i "$1"
+# Match the documented first install. APT must supply BlueZ and the SBC
+# runtime without requiring the development headers on the service host.
+DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$(realpath "$1")"
+[[ $(dpkg-query -W -f='${db:Status-Status}' libsbc1) == installed ]]
+[[ $(dpkg-query -W -f='${db:Status-Status}' libsbc-dev 2>/dev/null || true) != installed ]]
 [[ $(systemctl is-enabled "$unit" || true) == disabled ]]
 [[ $(property ActiveState) == inactive ]]
 systemctl start "$unit"

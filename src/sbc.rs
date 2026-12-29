@@ -1,260 +1,129 @@
-//! The 32 kHz mono subset of Bluetooth SBC used by BS AOC.
-//!
-//! Bluetooth SIG A2DP v1.0, §§12.6–12.8. Each direction owns its filter
-//! history. The encoder emits 16 blocks of 8 subbands at a fixed bitpool.
-//! A decoder can accept different bitpools, block counts and allocations.
+//! One system libsbc context per radio audio stream. The Rust side checks the
+//! BS AOC wire format, then passes exactly one frame per call to libsbc.
 
-use anyhow::{ensure, Result};
-use std::{f64::consts::PI, sync::LazyLock};
+use anyhow::{bail, ensure, Result};
+use std::{
+    ffi::{c_int, c_ulong, c_void},
+    mem::MaybeUninit,
+};
 
-// A2DP tables 12.23 and 12.24. The second half mirrors the first, except
-// for the sign of the first coefficient of each 2M-sample phase.
-const fn prototype<const N: usize>(half: &[f64]) -> [f64; N] {
-    let mut taps = [0.; N];
-    let mut i = 0;
-    while i < N {
-        taps[i] = if i <= N / 2 {
-            half[i]
-        } else if i % (N / 5) == 0 {
-            -half[N - i]
-        } else {
-            half[N - i]
-        };
-        i += 1;
+// Public sbc_t layout from <sbc/sbc.h>. The private filter state is owned
+// by libsbc. Keep this handle private, non-cloneable and local to its stream.
+#[repr(C)]
+struct Context {
+    flags: c_ulong,
+    frequency: u8,
+    blocks: u8,
+    subbands: u8,
+    mode: u8,
+    allocation: u8,
+    bitpool: u8,
+    endian: u8,
+    private: *mut c_void,
+    allocation_base: *mut c_void,
+}
+
+// Both functions return input bytes consumed. The C API uses ssize_t for
+// the encoder's output count, but size_t for the decoder's output count.
+unsafe extern "C" {
+    fn sbc_init(ctx: *mut Context, flags: c_ulong) -> c_int;
+    fn sbc_finish(ctx: *mut Context);
+    fn sbc_encode(
+        ctx: *mut Context,
+        input: *const c_void,
+        input_len: usize,
+        output: *mut c_void,
+        output_len: usize,
+        written: *mut isize,
+    ) -> isize;
+    fn sbc_decode(
+        ctx: *mut Context,
+        input: *const c_void,
+        input_len: usize,
+        output: *mut c_void,
+        output_len: usize,
+        written: *mut usize,
+    ) -> isize;
+}
+
+impl Context {
+    fn new() -> Result<Self> {
+        let mut storage = MaybeUninit::<Self>::uninit();
+        // SAFETY: storage is aligned and writable for a complete sbc_t.
+        let status = unsafe { sbc_init(storage.as_mut_ptr(), 0) };
+        ensure!(status == 0, "libsbc initialization failed ({status})");
+        // SAFETY: successful sbc_init initializes all fields. Its private
+        // pointers refer to native allocations independent of this address.
+        let mut ctx = unsafe { storage.assume_init() };
+        ctx.endian = 0; // SBC_LE: the resampler uses little-endian i16 PCM.
+        Ok(ctx)
     }
-    taps
 }
 
-#[rustfmt::skip]
-const C4: [f64; 40] = prototype(&[
-    0.,             5.36548976e-4,  1.49188357e-3,  2.73370904e-3,
-    3.83720193e-3,  3.89205149e-3,  1.86581691e-3, -3.06012286e-3,
-    1.09137620e-2,  2.04385087e-2,  2.88757392e-2,  3.21939290e-2,
-    2.58767811e-2,  6.13245186e-3, -2.88217274e-2, -7.76463494e-2,
-    1.35593274e-1,  1.94987841e-1,  2.46636662e-1,  2.81828203e-1,
-    2.94315332e-1,
-]);
-
-#[rustfmt::skip]
-const C8: [f64; 80] = prototype(&[
-     0.,             1.56575398e-4,  3.43256425e-4,  5.54620202e-4,
-     8.23919506e-4,  1.13992507e-3,  1.47640169e-3,  1.78371725e-3,
-     2.01182542e-3,  2.10371989e-3,  1.99454554e-3,  1.61656283e-3,
-     9.02154502e-4, -1.78805361e-4, -1.64973098e-3, -3.49717454e-3,
-     5.65949473e-3,  8.02941163e-3,  1.04584443e-2,  1.27472335e-2,
-     1.46525263e-2,  1.59045603e-2,  1.62208471e-2,  1.53184106e-2,
-     1.29371806e-2,  8.85757540e-3,  2.92408442e-3, -4.91578024e-3,
-    -1.46404076e-2, -2.61098752e-2, -3.90751381e-2, -5.31873032e-2,
-     6.79989431e-2,  8.29847578e-2,  9.75753918e-2,  1.11196689e-1,
-     1.23264548e-1,  1.33264415e-1,  1.40753505e-1,  1.45389847e-1,
-     1.46955068e-1,
-]);
-
-fn cosine(band: usize, phase: f64, bands: usize) -> f64 {
-    ((band as f64 + 0.5) * phase * PI / bands as f64).cos()
-}
-
-static ANALYSIS: LazyLock<[[f64; 16]; 8]> =
-    LazyLock::new(|| std::array::from_fn(|b| std::array::from_fn(|k| cosine(b, k as f64 - 4., 8))));
-
-fn synthesis<const P: usize, const B: usize>() -> [[f64; B]; P] {
-    std::array::from_fn(|k| std::array::from_fn(|b| cosine(b, (k + B / 2) as f64, B)))
-}
-static SYNTHESIS4: LazyLock<[[f64; 4]; 8]> = LazyLock::new(synthesis);
-static SYNTHESIS8: LazyLock<[[f64; 8]; 16]> = LazyLock::new(synthesis);
-
-// The CRC covers format, bitpool and all scale factors, not the audio bits.
-fn crc(frame: &[u8], header_len: usize) -> u8 {
-    let mut c = 0x0fu8;
-    for byte in frame[1..3].iter().chain(&frame[4..header_len]) {
-        c ^= byte;
-        for _ in 0..8 {
-            c = (c << 1) ^ if c & 0x80 == 0 { 0 } else { 0x1d };
-        }
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: every Context is initialized once and uniquely owns its state.
+        unsafe { sbc_finish(self) };
     }
-    c
-}
-
-fn allocation(scales: &[u8], pool: usize, snr: bool) -> Result<[u8; 8]> {
-    // A2DP tables 12.21 and 12.22, 32 kHz column.
-    let offsets: &[i8] = if scales.len() == 4 {
-        &[-2, 0, 0, 1]
-    } else {
-        &[-3, 0, 0, 0, 0, 0, 1, 2]
-    };
-    let mut need = [0i8; 8];
-    for (i, &scale) in scales.iter().enumerate() {
-        need[i] = if snr {
-            scale as i8
-        } else if scale == 0 {
-            -5
-        } else {
-            let loudness = scale as i8 - offsets[i];
-            if loudness > 0 {
-                loudness / 2
-            } else {
-                loudness
-            }
-        };
-    }
-    // Lower the threshold one slice at a time until the next slice
-    // would overspend. Bringing up a silent band initially costs two bits.
-    let need = &need[..scales.len()];
-    let mut bits = [0u8; 8];
-    let mut remaining = pool;
-    for threshold in (-21..=15).rev() {
-        let mut next = [0; 8];
-        let mut total = 0;
-        for (i, &priority) in need.iter().enumerate() {
-            let width = priority - threshold;
-            if width >= 2 {
-                next[i] = width.min(16) as u8;
-                total += next[i] as usize;
-            }
-        }
-        if total <= pool {
-            bits = next;
-            remaining = pool - total;
-            if remaining == 0 {
-                return Ok(bits);
-            }
-            continue;
-        }
-        for (i, &priority) in need.iter().enumerate() {
-            if remaining == 0 {
-                break;
-            }
-            if (2..16).contains(&bits[i]) {
-                bits[i] += 1;
-                remaining -= 1;
-            } else if priority == threshold + 2 && remaining >= 2 {
-                bits[i] = 2;
-                remaining -= 2;
-            }
-        }
-        for width in &mut bits[..need.len()] {
-            if remaining == 0 {
-                break;
-            }
-            if *width < 16 {
-                *width += 1;
-                remaining -= 1;
-            }
-        }
-        break;
-    }
-    ensure!(remaining == 0, "invalid SBC bit allocation");
-    Ok(bits)
-}
-
-fn amplitude(scale: u8) -> f64 {
-    (2u32 << scale) as f64
 }
 
 pub struct Encoder {
-    history: [f64; 80],
-    bitpool: u8,
+    ctx: Context,
 }
+
 impl Encoder {
     pub fn new(bitpool: u8) -> Result<Self> {
         ensure!((2..=128).contains(&bitpool), "invalid SBC bitpool");
-        Ok(Self {
-            history: [0.; 80],
-            bitpool,
-        })
-    }
-
-    fn analyze(&mut self, samples: &[u8]) -> [f64; 8] {
-        self.history.copy_within(..72, 8);
-        for (slot, sample) in self.history[..8]
-            .iter_mut()
-            .zip(samples.chunks_exact(2).rev())
-        {
-            *slot = i16::from_le_bytes([sample[0], sample[1]]) as f64;
-        }
-        let mut phases = [0.; 16];
-        for (i, (&v, &tap)) in self.history.iter().zip(&C8).enumerate() {
-            phases[i % 16] += tap * v;
-        }
-        ANALYSIS.map(|row| row.iter().zip(&phases).map(|(a, b)| a * b).sum())
+        let mut ctx = Context::new()?;
+        ctx.frequency = 1; // SBC_FREQ_32000
+        ctx.blocks = 3; // SBC_BLK_16
+        ctx.subbands = 1; // SBC_SB_8
+        ctx.mode = 0; // SBC_MODE_MONO
+        ctx.allocation = 0; // SBC_AM_LOUDNESS
+        ctx.bitpool = bitpool;
+        Ok(Self { ctx })
     }
 
     pub fn encode(&mut self, pcm: &[u8; 256]) -> Result<Vec<u8>> {
-        let mut blocks = [[0.; 8]; 16];
-        let mut scales = [0u8; 8];
-        for (block, samples) in blocks.iter_mut().zip(pcm.chunks_exact(16)) {
-            *block = self.analyze(samples);
-            for (scale, v) in scales.iter_mut().zip(block) {
-                while *scale < 15 && v.abs() > amplitude(*scale) {
-                    *scale += 1;
-                }
-            }
-        }
-        let mut frame = vec![0; 8 + 2 * self.bitpool as usize];
-        frame[..3].copy_from_slice(&[0x9c, 0x71, self.bitpool]);
-        for (byte, pair) in frame[4..8].iter_mut().zip(scales.chunks_exact(2)) {
-            *byte = (pair[0] << 4) | pair[1];
-        }
-        frame[3] = crc(&frame, 8);
-        let bits = allocation(&scales, self.bitpool as usize, false)?;
-        let mut pos = 64;
-        for block in blocks {
-            for ((x, scale), width) in block.into_iter().zip(scales).zip(bits) {
-                let levels = (1u32 << width) - 1;
-                let normalized = (x / amplitude(scale)).clamp(-1., 1.);
-                let value = ((normalized + 1.) * levels as f64 * 0.5) as u32;
-                for shift in (0..width).rev() {
-                    frame[pos / 8] |= (((value >> shift) & 1) as u8) << (7 - pos % 8);
-                    pos += 1;
-                }
-            }
-        }
+        let bitpool = self.ctx.bitpool;
+        let mut frame = vec![0u8; 8 + 2 * usize::from(bitpool)];
+        let mut written = 0;
+        // SAFETY: the context is exclusive. The disjoint buffers and output
+        // count live through this synchronous call and have the stated sizes.
+        let consumed = unsafe {
+            sbc_encode(
+                &mut self.ctx,
+                pcm.as_ptr().cast(),
+                pcm.len(),
+                frame.as_mut_ptr().cast(),
+                frame.len(),
+                &mut written,
+            )
+        };
+        ensure!(
+            consumed == pcm.len() as isize && written == frame.len() as isize,
+            "libsbc encode failed (consumed={consumed}, written={written})"
+        );
+        ensure!(
+            frame[..3] == [0x9c, 0x71, bitpool],
+            "unexpected SBC encoder profile"
+        );
         Ok(frame)
     }
 }
 
+#[derive(Default)]
 pub struct Decoder {
-    history: [f64; 160],
-    bands: Option<usize>,
+    ctx: Option<Context>,
 }
-impl Default for Decoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+
 impl Decoder {
     pub fn new() -> Self {
-        Self {
-            history: [0.; 160],
-            bands: None,
-        }
+        Self::default()
     }
 
-    fn synthesize<const B: usize>(
-        &mut self,
-        samples: &[f64; 8],
-        matrix: &[[f64; B]],
-        taps: &[f64],
-        pcm: &mut Vec<u8>,
-    ) {
-        // Each block contributes 2B matrix outputs. Alternate the two halves
-        // on successive lags instead of materializing the interleaved vector.
-        self.history.copy_within(..18 * B, 2 * B);
-        for (slot, row) in self.history.iter_mut().zip(matrix) {
-            *slot = row.iter().zip(samples).map(|(a, b)| a * b).sum();
-        }
-        for i in 0..B {
-            let mut sum = 0.;
-            for lag in 0..10 {
-                let j = (2 * lag + lag % 2) * B + i;
-                sum += self.history[j] * taps[lag * B + i];
-            }
-            pcm.extend_from_slice(&((sum * -(B as f64)).round() as i16).to_le_bytes());
-        }
-    }
-
-    /// Decode the first complete frame and report how many input bytes it spans.
-    /// A single AOC payload may contain several frames of different sizes.
+    /// A single AOC payload may contain several frames with different block
+    /// counts or bitpools. Measure each one from its own header.
     pub fn decode_prefix(&mut self, data: &[u8]) -> Result<(Vec<u8>, usize)> {
         ensure!(data.len() >= 4 && data[0] == 0x9c, "invalid SBC syncword");
         let fmt = data[1];
@@ -263,47 +132,43 @@ impl Decoder {
             "expected 32 kHz mono SBC, got {fmt:02x}"
         );
         let bands = if fmt & 1 == 0 { 4 } else { 8 };
-        ensure!(
-            self.bands.is_none_or(|n| n == bands),
-            "SBC subbands changed"
-        );
-        let blocks = 4 * (1 + ((fmt >> 4) & 3) as usize);
-        let pool = data[2] as usize;
+        let blocks = 4 * (1 + usize::from((fmt >> 4) & 3));
+        let pool = usize::from(data[2]);
         ensure!((2..=16 * bands).contains(&pool), "invalid SBC bitpool");
-        let header = 4 + bands / 2;
-        let size = header + (blocks * pool).div_ceil(8);
+        let size = 4 + bands / 2 + (blocks * pool).div_ceil(8);
         ensure!(data.len() >= size, "incomplete SBC frame");
-        let frame = &data[..size];
-        ensure!(crc(frame, header) == frame[3], "SBC CRC mismatch");
-        let mut scales = [0u8; 8];
-        for (pair, &byte) in scales.chunks_exact_mut(2).zip(&frame[4..header]) {
-            pair[0] = byte >> 4;
-            pair[1] = byte & 15;
-        }
-        let bits = allocation(&scales[..bands], pool, fmt & 2 != 0)?;
-        self.bands = Some(bands);
-        let mut pcm = Vec::with_capacity(2 * blocks * bands);
-        let mut pos = 8 * header;
-        for _ in 0..blocks {
-            let mut samples = [0.; 8];
-            for ((x, scale), width) in samples.iter_mut().zip(scales).zip(bits) {
-                if width == 0 {
-                    continue;
-                }
-                let mut q = 0u32;
-                for _ in 0..width {
-                    q = (q << 1) | ((frame[pos / 8] >> (7 - pos % 8)) & 1) as u32;
-                    pos += 1;
-                }
-                let levels = (1u32 << width) - 1;
-                *x = amplitude(scale) * ((2 * q + 1) as f64 / levels as f64 - 1.);
+
+        // libsbc can initialize its filter even on a bad first CRC. Restore
+        // the handle only after a complete decode. Errors drop the state.
+        let mut ctx = match self.ctx.take() {
+            Some(ctx) => {
+                ensure!(ctx.subbands == fmt & 1, "SBC subbands changed");
+                ctx
             }
-            if bands == 8 {
-                self.synthesize(&samples, &*SYNTHESIS8, &C8, &mut pcm);
-            } else {
-                self.synthesize(&samples, &*SYNTHESIS4, &C4, &mut pcm);
-            }
+            None => Context::new()?,
+        };
+        let mut pcm = vec![0u8; 2 * blocks * bands];
+        let mut written = 0;
+        // SAFETY: size was checked against data.len(). The exclusively owned
+        // state and output are valid throughout the call. No pointers escape.
+        let consumed = unsafe {
+            sbc_decode(
+                &mut ctx,
+                data.as_ptr().cast(),
+                size,
+                pcm.as_mut_ptr().cast(),
+                pcm.len(),
+                &mut written,
+            )
+        };
+        if consumed == -3 {
+            bail!("SBC CRC mismatch");
         }
+        ensure!(
+            consumed == size as isize && written == pcm.len(),
+            "libsbc decode failed (consumed={consumed}, written={written})"
+        );
+        self.ctx = Some(ctx);
         Ok((pcm, size))
     }
 }
@@ -313,7 +178,7 @@ mod tests {
     use super::*;
 
     // Generated with libsbc 2.0 from one 16000-count impulse followed by
-    // 127 zero samples. The test itself does not link a reference library.
+    // 127 zero samples. These vectors also pin the radio wire format.
     const IMPULSE18: [u8; 44] = [
         0x9c, 0x71, 0x12, 0xb7, 0xaa, 0xba, 0xab, 0xaa, 0x76, 0xdb, 0x5d, 0xb6, 0xd8, 0x6d, 0xb6,
         0x53, 0x89, 0xe4, 0x4d, 0x92, 0xb3, 0x57, 0x6d, 0xb5, 0xdb, 0x6d, 0x76, 0xdb, 0x5d, 0xb6,
@@ -412,6 +277,56 @@ mod tests {
             dec.decode_prefix(&IMPULSE18)?,
             Decoder::new().decode_prefix(&IMPULSE18)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn changing_block_count_with_the_same_bitpool_keeps_frame_boundaries() -> Result<()> {
+        // Both are 8-band mono silence at bitpool 2. Only the block count
+        // and its CRC differ. A cached frame length would truncate the PCM.
+        let short = [0x9c, 0x41, 2, 0x07, 0, 0, 0, 0, 0x55];
+        let long = [0x9c, 0x71, 2, 0x3b, 0, 0, 0, 0, 0x55, 0x55, 0x55, 0x55];
+        let packet = [short.as_slice(), &long, &short].concat();
+        let mut rest = packet.as_slice();
+        let mut dec = Decoder::new();
+        for (bytes, pcm_bytes) in [(9, 64), (12, 256), (9, 64)] {
+            let (pcm, used) = dec.decode_prefix(rest)?;
+            assert_eq!(used, bytes);
+            assert_eq!(pcm, vec![0; pcm_bytes]);
+            rest = &rest[used..];
+        }
+        assert!(rest.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_first_crc_does_not_pin_the_decoder_to_four_bands() -> Result<()> {
+        let mut dec = Decoder::new();
+        let mut bad = FOUR_BANDS;
+        bad[3] ^= 1;
+        let error = dec.decode_prefix(&bad).unwrap_err();
+        assert_eq!(error.to_string(), "SBC CRC mismatch");
+        assert!(dec.ctx.is_none());
+        assert_eq!(
+            dec.decode_prefix(&IMPULSE18)?,
+            Decoder::new().decode_prefix(&IMPULSE18)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn interleaved_streams_have_independent_filter_state() -> Result<()> {
+        let mut a = Encoder::new(18)?;
+        let mut b = Encoder::new(40)?;
+        let mut rx_a = Decoder::new();
+        let mut rx_b = Decoder::new();
+        let mut expected = Decoder::new();
+        for _ in 0..8 {
+            let voice = a.encode(&[0x21; 256])?;
+            let silence = b.encode(&[0; 256])?;
+            assert_eq!(rx_b.decode_prefix(&silence)?, (vec![0; 256], 88));
+            assert_eq!(rx_a.decode_prefix(&voice)?, expected.decode_prefix(&voice)?);
+        }
         Ok(())
     }
 

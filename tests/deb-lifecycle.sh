@@ -26,6 +26,9 @@ arch=$(dpkg --print-architecture)
 for deb in "$old" "$new"; do
     [[ $(dpkg-deb -f "$deb" Package) == ht2usrp ]] || fail "wrong package: $deb"
     [[ $(dpkg-deb -f "$deb" Architecture) == "$arch" ]] || fail "wrong architecture: $deb"
+    deps=$(dpkg-deb -f "$deb" Depends)
+    [[ $deps =~ (^|,)[[:space:]]*libsbc1([[:space:],]|$) ]] || fail "missing libsbc1 dependency: $deps"
+    [[ $deps != *libsbc-dev* ]] || fail "development files required at runtime: $deps"
 done
 dpkg --compare-versions "$(dpkg-deb -f "$old" Version)" lt "$(dpkg-deb -f "$new" Version)" ||
     fail "upgrade requires increasing package versions"
@@ -33,6 +36,9 @@ dpkg --compare-versions "$(dpkg-deb -f "$old" Version)" lt "$(dpkg-deb -f "$new"
 if ! compgen -G '/var/lib/apt/lists/*_Packages*' >/dev/null; then
     apt-get update
 fi
+# The build tools pulled in both packages. Start from a clean runtime so APT
+# must resolve the shared library dependency on each architecture.
+apt-get -y purge libsbc-dev libsbc1
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -62,6 +68,8 @@ install_and_check() {
     local version unit postinst sample doc
     version=$(dpkg-deb -f "$1" Version)
     apt-get -y --no-install-recommends install systemd "$1"
+    [[ $(dpkg-query -W -f='${db:Status-Status}' libsbc1) == installed ]] || fail "libsbc1 not installed"
+    readelf -d "$binary" | grep -E '\(NEEDED\).*\[libsbc\.so\.1\]' || fail "missing shared SBC library"
     [[ $(dpkg-query -W -f='${Version}' ht2usrp) == "$version" ]] || fail "wrong installed version"
     [[ $("$binary" --version) == "ht2usrp $version" ]] || fail "wrong binary version"
     unit=$(dpkg-query -L ht2usrp | grep -Ex '/(usr/)?lib/systemd/system/ht2usrp\.service')

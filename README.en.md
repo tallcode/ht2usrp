@@ -41,6 +41,8 @@ Download **one** package and `SHA256SUMS` from the same version on [GitHub Relea
 
 ### 2. Verify and install the package
 
+Use `apt install` for the local `.deb` file. APT installs the Bluetooth service (`bluez`) and audio codec library (`libsbc1`) if needed. No development tools are required.
+
 Change to the download directory. Replace `1.2.3` on the first line with the release version, leaving off the leading `v`. These commands check the file for your version and architecture and install it only if the checksum matches.
 
 ```sh

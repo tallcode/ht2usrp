@@ -44,6 +44,8 @@ ht2usrp 负责在电台和 ASL3 之间传递音频及收发状态。Asterisk 的
 
 ### 语音与 PTT
 
+SBC 编解码动态链接系统的 `libsbc.so.1`。每路收音、发射各自持有独立的编解码状态。Rust 层负责重采样、帧长校验和 AOC 分包。接收时逐帧计算输入长度和预期 PCM 字节数，允许同一包内的帧长变化。遇到校验失败或输出不完整时丢弃该包并重置解码状态。
+
 - 每包以 `7E` 定界，内容为一字节命令加负载。`7D` 和 `7E` 转义为 `7D` 加原字节异或 `20`。RFCOMM 是字节流，必须支持分包、粘包以及跨读取的转义。
 - 从电台收到 `00` 或 `03` 是 RX 音频，`01` 结束，`02` ACK，`09` 为 TX 回显。双机只接收 RX 地址的有效语音。
 - 发射以 `00` 携带 SBC 数据起发。32 kHz、单声道、16 blocks、8 subbands、loudness，每帧 128 个采样、4 ms。20 ms USRP 音频重采样到 640 个采样，正好 5 帧。接收按实际 SBC 头解析，取实际帧数，允许与发射方向的 bitpool 不同。
@@ -116,7 +118,11 @@ ASL3 的 `chan_usrp` 对语音和松键包共用一个递增的 32 位序号。�
 
 ### 软件包验收
 
+在 Debian 上从源码构建或运行测试前，用 `sudo apt install pkg-config libsbc-dev` 安装 SBC 开发依赖，运行 `pkg-config --modversion sbc` 确认可以找到库。使用 `cargo test --locked --bin ht2usrp -- sbc:: audio::` 单独验证编解码和音频分包。通过 APT 安装成品包只需运行库 `libsbc1`，无需开发包。
+
 CI 和发布工作流在 `amd64` 和 `arm64` 上执行[软件包生命周期测试](https://github.com/tallcode/ht2usrp/blob/main/tests/deb-lifecycle.sh)。脚本会实际安装、升级、移除及清除软件包，**仅在全新的 Debian 12 临时容器中运行**。
+
+先在两个架构上运行 SBC 向量和音频测试，再核对软件包声明的 `libsbc1` 依赖。清除容器中的开发包和运行库后，通过 APT 安装成品包，检查运行库已自动安装，并确认程序动态链接了 `libsbc.so.1`。
 
 1. 先安装旧版并升级，再验证直接安装新版和直接 `purge`。核对程序版本、服务单元和示例配置，两份样例均应显示 `TX enabled=false`。安装后服务保持停止，默认关闭开机自启。
 2. 默认配置文件缺失、为空或只有注释时，启动程序应提示 `sudo ht2usrp setup` 并返回 0。`--check`、`--probe` 和 `bluetooth status` 此时应返回 78。
