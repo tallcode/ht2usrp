@@ -25,7 +25,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::{Bluetooth, Cli, Command, DEFAULT_CONFIG};
 use config::StationConfig;
-use std::{io::ErrorKind, path::Path, process::ExitCode};
+use std::{path::Path, process::ExitCode};
 
 fn init_logging() {
     use tracing_subscriber::{
@@ -61,31 +61,23 @@ impl std::fmt::Display for InvalidConfig {
 /// A fresh installation is a clean stop for the bridge. Explicit checks,
 /// probes and status queries must report that there is no station to use.
 fn read_station(args: &Cli, path: &Path) -> Result<Option<StationConfig>> {
-    let contents = match std::fs::read(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            if args.config.is_some() {
-                return Err(error).with_context(|| path.display().to_string());
-            }
-            Vec::new()
-        }
-        Err(error) => {
-            return Err(error)
-                .context(InvalidConfig)
-                .with_context(|| path.display().to_string())
-        }
-    };
-    let station = config::file::parse_station(&contents)
+    let contents = config::file::load(path)
+        .context(InvalidConfig)
+        .with_context(|| path.display().to_string())?;
+    if contents.is_none() && args.config.is_some() {
+        anyhow::bail!("Configuration file not found ({})", path.display());
+    }
+    let station = config::file::parse_station(contents.as_deref().unwrap_or_default())
         .context(InvalidConfig)
         .with_context(|| path.display().to_string())?;
     if station.is_none() {
         let instruction = if path == Path::new(DEFAULT_CONFIG) {
-            "请运行 sudo ht2usrp setup 完成配置。"
+            "Run sudo ht2usrp setup to configure the station."
         } else {
-            "请运行 sudo ht2usrp setup 并用 -c 指定同一配置文件。"
+            "Run sudo ht2usrp setup with -c and the same configuration path."
         };
         let hint = format!(
-            "ht2usrp 尚未配置（{}）。{instruction}\n示例目录 /usr/share/doc/ht2usrp/examples/",
+            "ht2usrp is not configured ({}). {instruction}\nExamples are available in /usr/share/doc/ht2usrp/examples/",
             path.display()
         );
         if args.check || args.probe.is_some() || args.command.is_some() {
@@ -108,7 +100,10 @@ fn run() -> Result<()> {
         _ => None,
     };
     if let Some(command) = args.command {
-        anyhow::ensure!(cfg!(target_os = "linux"), "蓝牙管理需要 Linux 和 BlueZ");
+        anyhow::ensure!(
+            cfg!(target_os = "linux"),
+            "Bluetooth management requires Linux and BlueZ"
+        );
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

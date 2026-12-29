@@ -9,9 +9,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  test:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test the tagged source
+        run: cargo +stable test --locked --all-features
+
   package:
-    if: ${{ !github.event.deleted }}
+    needs: test
     name: Package ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -54,6 +68,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: deb-*
@@ -63,17 +82,4 @@ jobs:
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          for arch in amd64 arm64; do
-            deb="ht2usrp_${version}_${arch}.deb"
-            test "$(dpkg-deb -f "$deb" Package)" = ht2usrp
-            test "$(dpkg-deb -f "$deb" Version)" = "$version"
-            test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
-          done
-          files=("ht2usrp_${version}_amd64.deb" "ht2usrp_${version}_arm64.deb")
-          sha256sum "${files[@]}" > SHA256SUMS
-          sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "ht2usrp $GITHUB_REF_NAME" --generate-notes \
-            "${files[@]}" SHA256SUMS
+        run: ../scripts/publish-deb.sh

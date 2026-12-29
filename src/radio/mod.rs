@@ -117,7 +117,7 @@ impl RadioSession {
             .with_context(|| format!("control RFCOMM channel {control_channel}"))?;
         info!(role, channel=control_channel, local_adapter=%format_bdaddr(local), "control connected");
         let mut control = ControlSession::new(role, probe, socket);
-        // HTCommander waits for the radio's RFCOMM command processor to settle.
+        // Allow the radio's RFCOMM command processor to settle.
         sleep(Duration::from_millis(200)).await;
         let detected = control
             .initialize(models)
@@ -134,7 +134,10 @@ impl RadioSession {
                 warn!(role, detected_model = model.label(), configured = ?cfg.model, "configured model differs from GET_DEV_INFO, keeping configured profile");
             }
             ModelDetection::Unknown if cfg.model.is_none() => {
-                warn!(role, "GET_DEV_INFO model unknown, legacy defaults apply unless overridden. For VR-N7600 select vr-n7600 explicitly");
+                warn!(
+                    role,
+                    "Unknown radio profile. Using the default transmit settings unless overridden."
+                );
             }
             _ => {}
         }

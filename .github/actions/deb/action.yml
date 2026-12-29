@@ -25,9 +25,11 @@ runs:
         TAG: ${{ inputs.tag }}
         ARCH: ${{ inputs.arch }}
       run: |
-        for invalid in 1.0.0 v1.2 v1.0.0-rc.1; do
-          if ./scripts/build-deb.sh "$invalid"; then
-            echo "Unexpectedly accepted $invalid" >&2
+        for invalid in 1.0.0 v1.2 v1.0.0-rc.1 v01.2.3 v1.02.3 v1.2.03; do
+          status=0
+          ./scripts/build-deb.sh "$invalid" || status=$?
+          if [[ $status != 2 ]]; then
+            echo "Expected a version error for $invalid, got exit code $status" >&2
             exit 1
           fi
         done

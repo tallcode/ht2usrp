@@ -73,7 +73,7 @@ async fn setup_checks_both_reports_and_never_keys() -> Result<()> {
         let err = serve(&cfg, SessionMode::Setup, source, sink, &tx, &online)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("状态未及时刷新"));
+        assert!(err.to_string().contains("status update timed out"));
         stale.report.set(live().report.get());
     }
     assert!(timeout(TICK, peer.read(&mut [0; 32])).await.is_err());
@@ -184,7 +184,7 @@ fn reconnect_backoff_is_bounded_and_resets_after_stability() {
 
 #[tokio::test(start_paused = true)]
 async fn boot_delays_radio_timeout_flapping_and_recovery() -> Result<()> {
-    let cfg = StationConfig::parse(include_str!("../../config/examples/vr-n7600-duplex.toml"))?;
+    let cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     let attempts = Cell::new(0);
     let links = Cell::new(0);
     let start = tokio::time::Instant::now();
@@ -530,7 +530,7 @@ fn operator_faults_back_off_without_delaying_normal_cold_boot() {
 
 #[tokio::test(start_paused = true)]
 async fn unavailable_for_five_minutes_then_online() -> Result<()> {
-    let cfg = StationConfig::parse(include_str!("../../config/examples/vr-n7600-duplex.toml"))?;
+    let cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     let start = tokio::time::Instant::now();
     let mut stop = std::future::pending();
     let attempts = Cell::new(0);

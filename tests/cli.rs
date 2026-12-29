@@ -10,8 +10,6 @@ fn documented_configurations_are_receive_only() {
     for path in [
         "config/examples/simplex.toml",
         "config/examples/duplex.toml",
-        "config/examples/vr-n7600.toml",
-        "config/examples/vr-n7600-duplex.toml",
     ] {
         let check = cli().args(["--check", "-c", path]).output().unwrap();
         let message = String::from_utf8_lossy(&check.stderr);
@@ -35,6 +33,21 @@ fn version_and_default_path_are_visible_without_configuration() {
 }
 
 #[test]
+fn setup_and_bluetooth_help_describe_their_actions_in_english() {
+    for (args, description) in [
+        (&["--help"][..], "Pair radios"),
+        (&["setup", "--help"][..], "receive-only"),
+        (&["bluetooth", "--help"][..], "List local adapters"),
+        (&["bluetooth", "pair", "--help"][..], "Confirm removal"),
+    ] {
+        let output = cli().args(args).output().unwrap();
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{args:?} {help}");
+        assert!(help.contains(description), "{args:?} {help}");
+    }
+}
+
+#[test]
 fn empty_station_stops_cleanly_but_diagnostics_require_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -54,7 +67,12 @@ fn empty_station_stops_cleanly_but_diagnostics_require_configuration() {
             let output = cli().arg("-c").arg(&path).args(args).output().unwrap();
             let message = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(expected), "{args:?} {message}");
-            assert!(message.contains("sudo ht2usrp setup"), "{message}");
+            assert!(message.contains("ht2usrp is not configured"), "{message}");
+            assert!(message.contains("Run sudo ht2usrp setup"), "{message}");
+            assert!(
+                message.contains("/usr/share/doc/ht2usrp/examples/"),
+                "{message}"
+            );
             assert!(!message.contains("Configuration OK"));
         }
     }

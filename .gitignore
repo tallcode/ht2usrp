@@ -1,4 +1,4 @@
-# Cargo.lock and the four receive-only example configs are versioned.
+# Cargo.lock and the two receive-only example configs are versioned.
 /target/
 /dist/
 /build/

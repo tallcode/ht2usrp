@@ -20,6 +20,42 @@ const B: &str = "AB:CD:00:00:00:02";
 const RX: &str = "88:12:00:00:00:01";
 const TX: &str = "88:12:00:00:00:02";
 
+#[test]
+fn only_new_default_directories_get_service_permissions() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("ht2usrp");
+    let default_path = dir.join("config.toml");
+    prepare_config_dir(&default_path, &default_path)?;
+    assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o755);
+    assert!(!default_path.exists());
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    prepare_config_dir(&default_path, &default_path)?;
+    prepare_config_dir(&dir.join("custom.toml"), &default_path)?;
+    assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+    prepare_config_dir(Path::new("custom.toml"), &default_path)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_custom_directory_stops_setup_before_bluez() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("missing");
+    let path = dir.join("config.toml");
+    let error = run(Command::Setup, &path, None).await.unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Create the configuration directory"));
+    assert!(!dir.exists());
+    fs::write(&dir, "ordinary file")?;
+    let error = run(Command::Setup, &path, None).await.unwrap_err();
+    assert!(error.to_string().contains("is not a directory"));
+    assert_eq!(fs::read_to_string(&dir)?, "ordinary file");
+    Ok(())
+}
+
 struct Bus;
 #[zbus::interface(name = "org.freedesktop.DBus")]
 impl Bus {
@@ -374,7 +410,7 @@ async fn cancelling_manual_model_choice_preserves_previous_config() -> Result<()
         let error = wizard(&bus, &all, &answers, &path, Duration::ZERO, success)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("已取消") && answers.cancelled());
+        assert!(error.to_string().contains("Operation canceled.") && answers.cancelled());
         assert_eq!(answers.line("remaining").await?, "NEXT");
         assert_eq!(fs::read_to_string(path)?, "original");
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
@@ -753,7 +789,7 @@ async fn review_cancel_at_pin_stops_wizard() -> Result<()> {
     let err = wizard(&bus, &all, &answers, &path, Duration::ZERO, success)
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("已取消"));
+    assert!(err.to_string().contains("Operation canceled."));
     assert!(!path.exists());
     assert_eq!(answers.line("Remaining").await?, "KEEP");
     Ok(())
@@ -818,9 +854,9 @@ async fn repair_rechecks_connection_and_identity_after_confirmation() -> Result<
             .await
             .unwrap_err();
         assert!(error.to_string().contains(if connected {
-            "仍在连接"
+            "still connected"
         } else {
-            "设备已变化"
+            "device changed"
         }));
         assert!(radio.get().await.paired);
     }

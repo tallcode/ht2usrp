@@ -94,8 +94,7 @@ pub struct ModelMap(BTreeMap<ProductId, Model>);
 
 impl Default for ModelMap {
     fn default() -> Self {
-        // HTCommander's table is linked in PROTOCOL.md. VR-N7600 still
-        // needs a verified Classic capture, so it has no default product ID.
+        // Register only verified product IDs.
         Self(BTreeMap::from([(ProductId::Full(1), Model::VrN7500)]))
     }
 }
@@ -133,9 +132,7 @@ impl ModelMap {
     }
 
     pub fn toml_section(&self) -> String {
-        let mut text = String::from(
-            "[model_map]\n# 按 GET_DEV_INFO 日志的 model_key 填写。完整产品号 0xHHHH，短应答 compact-0xHH。\n# 电台单独设置的 model 优先。确认实机后，用 model_key 替换下行键名并取消注释。\n# 0xHHHH = \"vr-n7600\"\n",
-        );
+        let mut text = String::from("[model_map]\n");
         for (id, model) in self.entries() {
             text.push_str(&format!("{id} = \"{}\"\n", model.as_str()));
         }

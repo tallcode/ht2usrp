@@ -1,5 +1,5 @@
 [Unit]
-Description=VR-N7500 and VR-N7600 Bluetooth interface for ASL3 chan_usrp
+Description=Bluetooth radio bridge for ASL3 chan_usrp
 Wants=bluetooth.service
 After=bluetooth.service
 

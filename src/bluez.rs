@@ -170,11 +170,11 @@ impl Inventory {
             self.adapters
                 .iter()
                 .find(|a| a.matches(id))
-                .with_context(|| format!("找不到蓝牙适配器 {id}"))
+                .with_context(|| format!("Bluetooth adapter {id} not found"))
         } else {
             ensure!(
                 self.adapters.len() == 1,
-                "请用 --adapter 指定本机适配器 MAC 或 hci 编号"
+                "Use --adapter to specify the local adapter MAC address or HCI identifier"
             );
             Ok(&self.adapters[0])
         }
@@ -189,7 +189,7 @@ pub async fn inventory(bus: &Connection) -> Result<Inventory> {
         .await?
         .get_managed_objects()
         .await
-        .context("无法读取 BlueZ 设备，请检查 bluetooth.service 和权限")?;
+        .context("Cannot list BlueZ devices. Check bluetooth.service and your permissions.")?;
     Ok(Inventory::parse(objects))
 }
 
@@ -197,7 +197,7 @@ async fn verify(proxy: &Proxy<'_>, mac: &str) -> Result<()> {
     let current = proxy.get_property::<String>("Address").await?;
     ensure!(
         current.eq_ignore_ascii_case(mac),
-        "蓝牙设备已变化，请重新扫描"
+        "Bluetooth device changed. Scan again."
     );
     Ok(())
 }
@@ -207,7 +207,7 @@ pub async fn power(bus: &Connection, adapter: &Adapter) -> Result<()> {
     if !p.get_property::<bool>("Powered").await? {
         p.set_property("Powered", true)
             .await
-            .context("无法开启蓝牙，请检查权限及 rfkill")?;
+            .context("Cannot power on the Bluetooth adapter. Check permissions and rfkill.")?;
     }
     Ok(())
 }
@@ -219,14 +219,14 @@ pub async fn device_proxy<'a>(
 ) -> Result<Proxy<'a>> {
     ensure!(
         device.on(adapter) && !device.blocked,
-        "设备被阻止或适配器不匹配"
+        "The device is blocked or belongs to a different adapter"
     );
     power(bus, adapter).await?;
     let proxy = proxy(bus, &device.path, DEVICE).await?;
     verify(&proxy, &device.mac).await?;
     ensure!(
         !proxy.get_property::<bool>("Blocked").await?,
-        "设备已被 BlueZ 禁止连接"
+        "BlueZ has blocked this device"
     );
     Ok(proxy)
 }
@@ -241,11 +241,11 @@ pub async fn remove_pairing(
     let radio = device_proxy(bus, adapter, device).await?;
     ensure!(
         radio.get_property::<bool>("Paired").await?,
-        "配对记录已变化，请重新检查设备"
+        "The pairing record changed. Check the device again."
     );
     ensure!(
         !radio.get_property::<bool>("Connected").await?,
-        "电台仍在连接，请先停服并断开连接"
+        "The radio is still connected. Stop the service and disconnect the radio first."
     );
     let controller = proxy(bus, &adapter.path, ADAPTER).await?;
     verify(&controller, &adapter.mac).await?;
@@ -253,7 +253,7 @@ pub async fn remove_pairing(
     controller
         .call::<_, _, ()>("RemoveDevice", &(path,))
         .await
-        .context("无法删除旧配对")
+        .context("Cannot remove the existing pairing")
 }
 
 pub async fn scan(
@@ -266,12 +266,12 @@ pub async fn scan(
     let filter = HashMap::from([("Transport", Value::from("bredr"))]);
     p.call::<_, _, ()>("SetDiscoveryFilter", &(filter,))
         .await
-        .context("无法选择经典蓝牙 BR/EDR，请确认适配器支持")?;
+        .context("Cannot select Classic Bluetooth. Verify that the adapter supports BR/EDR.")?;
     p.call::<_, _, ()>("StartDiscovery", &())
         .await
-        .context("启动蓝牙扫描失败")?;
+        .context("Cannot start Bluetooth discovery")?;
     eprintln!(
-        "正在用 {} 扫描经典蓝牙，等待 {} 秒…",
+        "Scanning for Classic Bluetooth devices on {} for {} s...",
         adapter.id(),
         duration.as_secs()
     );
@@ -280,14 +280,14 @@ pub async fn scan(
     let found = inventory(bus).await;
     p.call::<_, _, ()>("StopDiscovery", &())
         .await
-        .context("结束蓝牙扫描失败")?;
+        .context("Cannot stop Bluetooth discovery")?;
     let found = found?;
     ensure!(
         found
             .adapters
             .iter()
             .any(|a| a.path == adapter.path && a.mac == adapter.mac),
-        "扫描期间适配器已变化"
+        "The Bluetooth adapter changed during discovery"
     );
     Ok(found
         .devices

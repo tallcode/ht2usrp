@@ -19,9 +19,14 @@ pub async fn pair(
 ) -> Result<()> {
     let p = bluez::device_proxy(bus, adapter, dev).await?;
     if p.get_property::<bool>("Paired").await? {
-        eprintln!("复用 BlueZ 配对记录。仅有 BLE 配对或电台重置后，经典蓝牙可能无法认证。若持续失败，可停服后运行 ht2usrp bluetooth pair {} --adapter {} --repair", dev.mac, adapter.mac);
+        eprintln!(
+            "Reusing the BlueZ pairing. Classic Bluetooth authentication can fail after a radio reset \
+             or with a BLE-only pairing. If this persists, stop the service and run\n\
+             ht2usrp bluetooth pair {} --adapter {} --repair",
+            dev.mac, adapter.mac
+        );
     } else {
-        eprintln!("配对中，按提示核对确认码或输入 PIN…");
+        eprintln!("Pairing. Verify the passkey or enter the PIN when prompted.");
         let agent = register(bus, &dev.path, input).await?;
         let result = timeout(Duration::from_secs(90), p.call::<_, _, ()>("Pair", &())).await;
         if result.is_err() {
@@ -32,20 +37,27 @@ pub async fn pair(
             .await;
         }
         agent.close(bus).await?;
-        ensure!(!input.cancelled(), "已取消");
+        ensure!(!input.cancelled(), "Operation canceled.");
         result
-            .context("配对超时")?
-            .context("配对失败，请重新进入配对模式")?;
+            .context("Pairing timed out")?
+            .context("Pairing failed. Put the radio back into pairing mode and retry.")?;
     }
-    ensure!(p.get_property::<bool>("Paired").await?, "未能确认配对状态");
+    ensure!(
+        p.get_property::<bool>("Paired").await?,
+        "BlueZ did not confirm pairing"
+    );
     if !p.get_property::<bool>("Trusted").await? {
         p.set_property("Trusted", true)
             .await
-            .context("无法设为可信设备")?;
+            .context("Cannot mark the device as trusted")?;
     }
-    ensure!(p.get_property::<bool>("Trusted").await?, "未能确认可信状态");
+    ensure!(
+        p.get_property::<bool>("Trusted").await?,
+        "BlueZ did not confirm that the device is trusted"
+    );
     eprintln!(
-        "{} 已确认 BlueZ 配对记录与信任标记 {} {:?}，经典蓝牙链路仍需连接测试",
+        "{}  BlueZ confirmed pairing and trust for {} {:?}. \
+         The Classic Bluetooth connection still needs testing.",
         adapter.id(),
         dev.mac,
         dev.name
@@ -122,8 +134,10 @@ impl Agent {
         #[zbus(header)] header: Header<'_>,
     ) -> std::result::Result<(), Error> {
         self.check(&header, &device)?;
-        self.confirm(&format!("请核对配对码 {passkey:06}，确认配对？"))
-            .await
+        self.confirm(&format!(
+            "Does the radio show passkey {passkey:06}? Confirm pairing?"
+        ))
+        .await
     }
     async fn request_authorization(
         &self,
@@ -131,7 +145,7 @@ impl Agent {
         #[zbus(header)] header: Header<'_>,
     ) -> std::result::Result<(), Error> {
         self.check(&header, &device)?;
-        self.confirm("允许所选设备配对？").await
+        self.confirm("Allow the selected device to pair?").await
     }
     async fn authorize_service(
         &self,
@@ -140,8 +154,10 @@ impl Agent {
         #[zbus(header)] header: Header<'_>,
     ) -> std::result::Result<(), Error> {
         self.check(&header, &device)?;
-        self.confirm(&format!("允许所选设备使用蓝牙服务 {uuid:?}？"))
-            .await
+        self.confirm(&format!(
+            "Allow the selected device to use Bluetooth service {uuid:?}?"
+        ))
+        .await
     }
     async fn request_pin_code(
         &self,
@@ -150,7 +166,10 @@ impl Agent {
     ) -> std::result::Result<String, Error> {
         self.check(&header, &device)?;
         let pin = self
-            .prompt(self.input.line("输入电台 PIN（终端可见）"))
+            .prompt(
+                self.input
+                    .line("Enter the radio PIN (visible in the terminal)"),
+            )
             .await?;
         if !(1..=16).contains(&pin.len()) || !pin.is_ascii() {
             return Err(Error::Rejected("invalid PIN".into()));
@@ -164,7 +183,10 @@ impl Agent {
     ) -> std::result::Result<u32, Error> {
         self.check(&header, &device)?;
         let pin = self
-            .prompt(self.input.line("输入 1–6 位配对码（终端可见）"))
+            .prompt(
+                self.input
+                    .line("Enter a 1- to 6-digit passkey (visible in the terminal)"),
+            )
             .await?;
         if pin.len() > 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Error::Rejected("invalid passkey".into()));
@@ -179,7 +201,7 @@ impl Agent {
         #[zbus(header)] header: Header<'_>,
     ) -> std::result::Result<(), Error> {
         self.check(&header, &device)?;
-        eprintln!("请在设备上输入 PIN {pincode:?}");
+        eprintln!("Enter PIN {pincode:?} on the device.");
         Ok(())
     }
     fn display_passkey(
@@ -190,7 +212,7 @@ impl Agent {
         #[zbus(header)] header: Header<'_>,
     ) -> std::result::Result<(), Error> {
         self.check(&header, &device)?;
-        eprintln!("请在设备上输入 {passkey:06}，已输入 {entered} 位");
+        eprintln!("Enter {passkey:06} on the device ({entered} digits entered).");
         Ok(())
     }
 }
@@ -209,7 +231,10 @@ pub async fn register(bus: &Connection, device: &str, input: &Input) -> Result<R
         input: input.clone(),
         stop: stop.clone(),
     };
-    ensure!(bus.object_server().at(PATH, agent).await?, "已有配对操作");
+    ensure!(
+        bus.object_server().at(PATH, agent).await?,
+        "Pairing is already in progress"
+    );
     let register = manager
         .call::<_, _, ()>(
             "RegisterAgent",
@@ -218,7 +243,7 @@ pub async fn register(bus: &Connection, device: &str, input: &Input) -> Result<R
         .await;
     if let Err(e) = register {
         bus.object_server().remove::<Agent, _>(PATH).await?;
-        return Err(e).context("注册 BlueZ 配对代理失败");
+        return Err(e).context("Cannot register the BlueZ pairing agent");
     }
     Ok(Registration(stop))
 }
@@ -231,6 +256,6 @@ impl Registration {
             .call::<_, _, ()>("UnregisterAgent", &(ObjectPath::try_from(PATH)?,))
             .await;
         bus.object_server().remove::<Agent, _>(PATH).await?;
-        result.context("注销配对代理失败")
+        result.context("Cannot unregister the BlueZ pairing agent")
     }
 }

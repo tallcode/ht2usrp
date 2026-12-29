@@ -46,18 +46,18 @@ pub(super) async fn manage(
         }
         Bluetooth::Devices { adapter } => {
             if list(all, adapter.as_deref(), None)? == 0 {
-                println!("没有已配对设备");
+                println!("No paired devices.");
             }
         }
         Bluetooth::Info { address, adapter } => {
             bdaddr(&address)?;
             ensure!(
                 list(all, adapter.as_deref(), Some(&address))? > 0,
-                "BlueZ 未记录该设备，请先扫描"
+                "BlueZ has no record of this device. Scan first."
             );
         }
         Bluetooth::Status => {
-            let cfg = station.context("尚未配置，请运行 sudo ht2usrp setup")?;
+            let cfg = station.context("ht2usrp is not configured. Run sudo ht2usrp setup.")?;
             for (role, radio) in cfg.radios() {
                 println!(
                     "{role} {}  adapter={}",
@@ -70,9 +70,9 @@ pub(super) async fn manage(
                 );
                 let id = (!radio.adapter.is_empty()).then_some(radio.adapter.as_str());
                 if id.is_some() && all.adapter(id).is_err() {
-                    println!("配置的蓝牙适配器不在线");
+                    println!("The configured Bluetooth adapter is offline.");
                 } else if list(all, id, Some(&radio.address))? == 0 {
-                    println!("BlueZ 未记录该设备");
+                    println!("BlueZ has no record of this device.");
                 }
             }
         }
@@ -81,7 +81,7 @@ pub(super) async fn manage(
             let mut devices = bluez::scan(bus, controller, Duration::from_secs(seconds)).await?;
             rank_devices(&mut devices);
             if devices.is_empty() {
-                println!("未发现设备");
+                println!("No devices found.");
             }
             for device in devices {
                 println!("{}  {device}", controller.id());
@@ -102,16 +102,19 @@ pub(super) async fn manage(
                 let old = cached
                     .take()
                     .filter(|device| device.paired)
-                    .context("此适配器没有该电台的配对记录，请去掉 --repair 直接配对")?;
-                eprintln!("{controller}\n{old}\n请先停止服务，将电台置于配对模式。删除本机旧配对后无法回退，即使重新配对失败也需要重新建立配对。");
+                    .context("No pairing found on this adapter. Try again without --repair.")?;
+                eprintln!(
+                    "{controller}\n{old}\nStop the service and put the radio in pairing mode.\n\
+                     Removing the local pairing is permanent. If pairing fails, you must pair the radio again."
+                );
                 ensure!(
                     input
-                        .confirm("确认删除上述适配器上的旧配对并重新扫描？")
+                        .confirm("Remove the pairing on the adapter shown above and scan again?")
                         .await?,
-                    "已取消，旧配对未删除"
+                    "Operation canceled. The existing pairing is unchanged."
                 );
                 bluez::remove_pairing(bus, controller, old).await?;
-                eprintln!("已删除旧配对，正在重新扫描…");
+                eprintln!("Pairing removed. Scanning again...");
             }
             let discovered;
             let device = match cached {
@@ -121,15 +124,18 @@ pub(super) async fn manage(
                     discovered
                         .iter()
                         .find(matching)
-                        .context("未发现该设备，请确认其已进入配对模式")?
+                        .context("Device not found. Make sure it is in pairing mode.")?
                 }
             };
             ensure!(
                 !repair || !device.paired,
-                "扫描后仍发现旧配对，请重新检查 BlueZ 状态"
+                "The device still appears paired after scanning. Check its status in BlueZ."
             );
             eprintln!("{controller}\n{device}");
-            ensure!(input.confirm("确认配对并信任此设备？").await?, "已取消");
+            ensure!(
+                input.confirm("Pair and trust this device?").await?,
+                "Operation canceled."
+            );
             pairing::pair(bus, controller, device, input).await?;
         }
     }

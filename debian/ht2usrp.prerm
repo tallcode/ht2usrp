@@ -3,7 +3,18 @@ set -e
 
 # --no-start also omits debhelper's stop-on-removal fragment.
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    # policy-rc.d can decline a stop even when deb-systemd-invoke returns 0.
+    # Do not remove the unit while a bridge could still be transmitting.
     deb-systemd-invoke stop ht2usrp.service >/dev/null || true
+    state=$(systemctl --system show -p ActiveState --value ht2usrp.service) || state=unknown
+    case "$state" in
+        inactive|failed) ;;
+        *)
+            echo "Cannot verify that ht2usrp has stopped (state: $state)." >&2
+            echo "Run sudo systemctl stop ht2usrp and retry removal." >&2
+            exit 1
+            ;;
+    esac
 fi
 
 #DEBHELPER#

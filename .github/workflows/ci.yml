@@ -40,3 +40,34 @@ jobs:
           arch: ${{ matrix.arch }}
           # Exercise tag injection without creating a ref or a release.
           tag: v1.10.12
+      - name: Pass test packages to the integration tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-packages-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  systemd:
+    name: Release checks and live systemd lifecycle
+    needs: deb-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: test-packages-*
+          merge-multiple: true
+          path: dist
+      - name: Check publication guards without publishing
+        run: ./tests/release.sh
+      - name: Verify start, stop, upgrade and removal with systemd as PID 1
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y bluez
+          sudo ./tests/systemd-lifecycle.sh dist/ht2usrp_{0.0.1,1.10.12}_amd64.deb

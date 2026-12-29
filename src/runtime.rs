@@ -59,7 +59,7 @@ async fn observe_audio(audio: &Stream, role: &str, purpose: SessionMode<'_>) -> 
                         consecutive += 1;
                         ensure!(
                             !matches!(purpose, SessionMode::Setup) || consecutive < 50,
-                            "{role} 连续 50 个 SBC 包无法解码，最后错误 {e}"
+                            "{role} failed to decode 50 consecutive SBC packets ({e})"
                         );
                         if errors.is_power_of_two() {
                             tracing::warn!("{role} probe SBC errors={errors}: {e}");
@@ -111,7 +111,7 @@ async fn serve(
                     for (role, endpoint) in [("RX", source), ("TX", output)] {
                         ensure!(
                             endpoint.live.report.get().observed_at.elapsed() < Duration::from_secs(3),
-                            "{role} 状态未及时刷新"
+                            "{role} status update timed out"
                         );
                     }
                 }

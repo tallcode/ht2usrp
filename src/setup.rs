@@ -1,7 +1,7 @@
 //! Interactive commissioning and BlueZ management, separate from the long-lived bridge.
 use crate::{
     bluez::{self, Adapter, BluezDeviceInfo, Inventory},
-    cli::{Command, Input},
+    cli::{Command, Input, DEFAULT_CONFIG},
     config::{
         file::{needs_backup, previous, previous_model_map, render, save, RadioSelection},
         StationConfig,
@@ -18,10 +18,54 @@ use zbus::Connection;
 mod management;
 
 const SCAN: Duration = Duration::from_secs(12);
+const MODE_CHOICES: &str = "[1] Simplex (one radio)  [2] Duplex (separate RX and TX radios)";
 const MODELS: [Model; 2] = [Model::VrN7500, Model::VrN7600];
 const MODEL_CHOICES: &str = "[1] VR-N7500  [2] VR-N7600";
 
+/// Check the destination before pairing. Only the default location belongs to
+/// ht2usrp. A custom path must already have a directory chosen by the operator.
+fn prepare_config_dir(path: &Path, default_path: &Path) -> Result<()> {
+    use std::{
+        fs,
+        io::ErrorKind,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
+
+    ensure!(path.file_name().is_some(), "Invalid configuration path");
+    let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(()); // A bare filename uses the current directory.
+    };
+    match fs::metadata(dir) {
+        Ok(meta) => ensure!(meta.is_dir(), "{} is not a directory", dir.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound && path == default_path => {
+            // A restrictive umask must not prevent the systemd dynamic user
+            // from traversing the new directory. Never chmod an existing one.
+            fs::DirBuilder::new()
+                .mode(0o755)
+                .create(dir)
+                .with_context(|| {
+                    format!("Cannot create configuration directory {}", dir.display())
+                })?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("Cannot set permissions on {}", dir.display()))?;
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            anyhow::bail!(
+                "Create the configuration directory {} before running setup",
+                dir.display()
+            )
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("Cannot access {}", dir.display()))
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(command: Command, path: &Path, station: Option<&StationConfig>) -> Result<()> {
+    if matches!(command, Command::Setup) {
+        prepare_config_dir(path, Path::new(DEFAULT_CONFIG))?;
+    }
     let input = Input::new(tokio::io::stdin());
     let bus = timeout(
         Duration::from_secs(8),
@@ -30,12 +74,12 @@ pub async fn run(command: Command, path: &Path, station: Option<&StationConfig>)
             .build(),
     )
     .await
-    .context("连接系统 D-Bus 超时")?
-    .context("无法连接系统 D-Bus")?;
+    .context("Timed out connecting to the system D-Bus")?
+    .context("Cannot connect to the system D-Bus")?;
     let all = bluez::inventory(&bus).await?;
     ensure!(
         !all.adapters.is_empty(),
-        "未发现蓝牙适配器，请检查 bluetooth.service、rfkill 和驱动"
+        "No Bluetooth adapters found. Check bluetooth.service, rfkill and the adapter drivers."
     );
     match command {
         Command::Setup => wizard(&bus, &all, &input, path, SCAN, crate::runtime::test_links).await,
@@ -59,7 +103,7 @@ async fn choose(input: &Input, label: &str, count: usize) -> Result<usize> {
                 return Ok(n - 1);
             }
         }
-        eprintln!("请输入 1–{count} 的编号或 q 退出");
+        eprintln!("Enter a number from 1 to {count} or q to quit.");
     }
 }
 
@@ -73,7 +117,7 @@ async fn controller<'adapter>(
     } else {
         choose(
             input,
-            &format!("选择 {role} 本机蓝牙适配器编号"),
+            &format!("Select the local Bluetooth adapter number for {role}"),
             all.adapters.len(),
         )
         .await?
@@ -90,17 +134,21 @@ async fn choose_model_override(
     let reason = match detected {
         ModelDetection::Identified(model) => {
             eprintln!(
-                "{role}  {mac}  GET_DEV_INFO 识别为 {}，后续连接继续使用 [model_map] 自动识别。",
+                "{role}  {mac}  GET_DEV_INFO identified {}. \
+                 Future connections will use [model_map] for automatic detection.",
                 model.label()
             );
             return Ok(None);
         }
-        ModelDetection::Unknown => "未能识别型号",
-        ModelDetection::Unsupported => "返回了其他产品的编号",
+        ModelDetection::Unknown => "could not identify the model",
+        ModelDetection::Unsupported => "returned a product ID for a different model",
     };
-    eprintln!("{role}  {mac}  GET_DEV_INFO {reason}。请核对机身型号后手动选择。若机型不在列表中，请输入 q 退出。");
+    eprintln!(
+        "{role}  {mac}  GET_DEV_INFO {reason}. Check the radio label and select the model.\n\
+         Enter q to quit if your model is not listed."
+    );
     let model = MODELS[choose(input, MODEL_CHOICES, MODELS.len()).await?];
-    eprintln!("{role}  {mac}  手动指定为 {}", model.label());
+    eprintln!("{role}  {mac}  Model set manually to {}.", model.label());
     Ok(Some(model))
 }
 
@@ -113,24 +161,32 @@ async fn select_radio(
     duration: Duration,
 ) -> Result<RadioSelection> {
     loop {
-        eprintln!("\n{role} 使用 {adapter}\n未配对的 VR-N7600 可双击 P0 进入配对模式。");
-        input.line("准备好后按回车开始扫描").await?;
+        eprintln!("\n{role} uses {adapter}\nIf the radio is not paired, put it in Bluetooth pairing mode.");
+        input
+            .line("Press Enter to start scanning when ready.")
+            .await?;
         let mut devices = bluez::scan(bus, adapter, duration).await?;
         devices.retain(|device| {
             !device.blocked && exclude.is_none_or(|other| !device.mac.eq_ignore_ascii_case(other))
         });
         rank_devices(&mut devices);
         if devices.is_empty() {
-            ensure!(input.confirm("没有可选设备，重新扫描？").await?, "已取消");
+            ensure!(
+                input.confirm("No devices available. Scan again?").await?,
+                "Operation canceled."
+            );
             continue;
         }
-        eprintln!("扫描结果和已知设备（含缓存，请核对 MAC）");
+        eprintln!("Scan results include cached devices. Verify the MAC address.");
         for (i, device) in devices.iter().enumerate() {
             eprintln!("  [{}] {device}", i + 1);
         }
         let n = choose(
             input,
-            &format!("选择 {role} 电台编号，{} 重新扫描", devices.len() + 1),
+            &format!(
+                "Select the radio number for {role} or enter {} to scan again",
+                devices.len() + 1
+            ),
             devices.len() + 1,
         )
         .await?;
@@ -138,21 +194,21 @@ async fn select_radio(
             continue;
         };
         eprintln!(
-            "{role}  {} {:?}  ← {} {}",
+            "{role}  {} {:?}  via {} {}",
             device.mac,
             device.name,
             adapter.id(),
             adapter.mac
         );
-        if !input.confirm("确认选择并配对、信任此电台？").await? {
+        if !input.confirm("Pair and trust this radio?").await? {
             continue;
         }
         if let Err(e) = pairing::pair(bus, adapter, device, input).await {
             if input.cancelled() {
                 return Err(e);
             }
-            eprintln!("配对失败 {e:#}");
-            if input.confirm("重新扫描并选择？").await? {
+            eprintln!("Pairing failed. {e:#}");
+            if input.confirm("Scan again and select a radio?").await? {
                 continue;
             }
             return Err(e);
@@ -177,28 +233,30 @@ async fn wizard(
     let model_map =
         previous_model_map(old.as_deref()).with_context(|| path.display().to_string())?;
     eprintln!(
-        "ht2usrp 配置向导  ·  {}\n\
-         请先停止 ht2usrp 服务，断开手机和 HTCommander，选择固定信道，关闭扫描、双守候和音频中继。\n\
-         输入 q 退出。测试禁发，已完成的蓝牙配对会保留。",
+        "ht2usrp setup  {}\n\
+         Stop the ht2usrp service and disconnect other Bluetooth clients.\n\
+         Select a fixed channel. Disable scanning, dual watch and audio relay.\n\
+         Enter q to quit. Tests never transmit. Completed Bluetooth pairings are kept.",
         path.display()
     );
     let replacing = old.as_deref().is_some_and(needs_backup);
     if replacing {
         ensure!(
             input
-                .confirm("已有配置。仅保留 [model_map] 的映射值，其余配置将重新生成，保存前备份原文件。继续？")
+                .confirm("Setup will back up the existing file before saving. \
+                          Only [model_map] entries will carry over. All other settings will reset. Continue?")
                 .await?,
-            "已取消，原配置未修改"
+            "Operation canceled. The existing configuration is unchanged."
         );
     }
-    let duplex = choose(input, "[1] 单工（一台收发）  [2] 双工（独立 RX、TX）", 2).await? == 1;
+    let duplex = choose(input, MODE_CHOICES, 2).await? == 1;
     for (i, adapter) in all.adapters.iter().enumerate() {
         eprintln!("  [{}] {adapter}", i + 1);
     }
     let role = if duplex { "RX" } else { "RX/TX" };
     let rx_adapter = controller(input, all, role).await?;
     let tx_adapter = if duplex {
-        eprintln!("双工可选同一适配器，也可给 TX 选择独立适配器。");
+        eprintln!("For duplex, TX can use the RX adapter or a separate adapter.");
         Some(controller(input, all, "TX").await?)
     } else {
         None
@@ -210,40 +268,52 @@ async fn wizard(
         None
     };
     let cfg = StationConfig::parse(&render(&rx, tx.as_ref(), &model_map)?)?;
-    eprintln!("正在验证控制和音频连接，全部连通后同时观察 5 秒…");
+    eprintln!(
+        "Checking control and audio connections. \
+         Once all links are up, setup will monitor them together for 5 seconds."
+    );
     let detected = loop {
         match test(&cfg).await {
             Ok(models) => break models,
             Err(e) => {
-                eprintln!("连接测试失败，未写配置。请检查电台、适配器及连接占用。\n{e:#}");
-                if !input.confirm("修复后重试连接？").await? {
+                eprintln!(
+                    "Connection test failed. No configuration saved.\n\
+                     Check the radios, adapters and any other active connections.\n{e:#}"
+                );
+                if !input
+                    .confirm("Retry the connections after fixing the problem?")
+                    .await?
+                {
                     return Err(e);
                 }
             }
         }
     };
-    eprintln!("连接和状态检查通过，未测试实际通话或发射。");
+    eprintln!("Connection and status checks passed. Live calls and transmission were not tested.");
     rx.model = choose_model_override(input, role, &rx.radio_mac, detected.rx).await?;
     if let Some(radio) = &mut tx {
         radio.model = choose_model_override(input, "TX", &radio.radio_mac, detected.tx).await?;
     }
     let text = render(&rx, tx.as_ref(), &model_map)?;
     let final_cfg = StationConfig::parse(&text)?;
-    ensure!(!final_cfg.tx_enabled, "向导禁止启用发射");
-    eprintln!("\n最终配置（手动指定的 model 优先于 [model_map]）\n{text}");
+    ensure!(!final_cfg.tx_enabled, "Setup cannot enable transmission");
+    eprintln!("\nFinal configuration (a manually selected model overrides [model_map])\n{text}");
     let verb = if replacing {
-        "备份并替换"
+        "Back up and replace"
     } else {
-        "写入"
+        "Write"
     };
     if input
-        .confirm(&format!("确认{verb} {}？", path.display()))
+        .confirm(&format!("{verb} {}?", path.display()))
         .await?
     {
         save(path, &text, old.as_deref()).with_context(|| path.display().to_string())?;
-        eprintln!("已保存 {}，发射已禁用，服务未自动启动。", path.display());
+        eprintln!(
+            "Saved {} with TX disabled. Setup did not start the service.",
+            path.display()
+        );
     } else {
-        eprintln!("未写入配置。");
+        eprintln!("No configuration saved.");
     }
     Ok(())
 }

@@ -266,8 +266,6 @@ mod tests {
         for sample in [
             include_str!("../../config/examples/simplex.toml"),
             include_str!("../../config/examples/duplex.toml"),
-            include_str!("../../config/examples/vr-n7600.toml"),
-            include_str!("../../config/examples/vr-n7600-duplex.toml"),
         ] {
             assert!(!StationConfig::parse(sample).unwrap().tx_enabled);
         }

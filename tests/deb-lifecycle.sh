@@ -79,10 +79,17 @@ install_and_check() {
     [[ -f $config ]] || fail "missing default configuration"
     dpkg-query -W -f='${Conffiles}\n' ht2usrp | grep -Fq " $config "
     grep -Fq 'LicenseRef-MITNC-1.0' "$docs/copyright"
-    for doc in README.md CONFIGURATION.md PROTOCOL.md; do
+    for doc in README.md README.en.md CONFIGURATION.md PROTOCOL.md; do
         [[ -s $docs/$doc ]] || fail "missing $doc"
     done
-    for sample in simplex.toml duplex.toml vr-n7600.toml vr-n7600-duplex.toml; do
+    grep -Fq '](README.en.md)' "$docs/README.md"
+    grep -Fq '](README.md)' "$docs/README.en.md"
+    for doc in README.md README.en.md; do
+        grep -Fq '](examples/simplex.toml)' "$docs/$doc"
+    done
+    local samples=("$examples"/*.toml)
+    [[ ${#samples[@]} == 2 ]] || fail "expected only simplex and duplex examples"
+    for sample in simplex.toml duplex.toml; do
         expect_cli 0 'TX enabled=false' --check -c "$examples/$sample"
     done
 }
@@ -93,6 +100,18 @@ for state in disabled enabled; do
     expect_unconfigured
     mv "$config" "$scratch/template"
     expect_unconfigured
+    # A broken link must not be confused with an unconfigured installation.
+    ln -s "$scratch/missing" "$config"
+    expect_cli 78 'invalid configuration'
+    rm "$config"
+    ln -s "$examples/simplex.toml" "$config"
+    expect_cli 0 'TX enabled=false' --check
+    rm "$config"
+    mkfifo "$config"
+    expect_cli 78 'regular file'
+    rm "$config"
+    truncate -s 1048577 "$config"
+    expect_cli 78 '1 MiB' --check
     mv "$scratch/template" "$config"
     : > "$config"
     expect_unconfigured
@@ -115,6 +134,13 @@ for state in disabled enabled; do
     install_and_check "$new" "$state"
     cmp "$scratch/station" "$config"
     expect_cli 0 'TX enabled=false' --check
+    # Match the service's unprivileged access, even in a root container.
+    setpriv --reuid=nobody --regid=nogroup --clear-groups "$binary" --check
+    chmod 0600 "$config"
+    status=0
+    setpriv --reuid=nobody --regid=nogroup --clear-groups "$binary" --check || status=$?
+    [[ $status == 78 ]] || fail "unreadable configuration should exit 78"
+    chmod 0644 "$config"
 
     apt-get -y remove ht2usrp
     cmp "$scratch/station" "$config"
@@ -134,3 +160,10 @@ for state in disabled enabled; do
     [[ ! -L /etc/systemd/system/multi-user.target.wants/$service ]] ||
         fail "enablement link left by purge"
 done
+
+echo "Checking fresh install of the newer version and direct purge"
+install_and_check "$new" disabled
+expect_unconfigured
+dpkg --purge ht2usrp
+[[ ! -e $config && ! -e $binary ]]
+cmp "$scratch/station" "$backup"

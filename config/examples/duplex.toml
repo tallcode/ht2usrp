@@ -1,34 +1,24 @@
-# ASL3 rpt.conf 设置 duplex = 2，rxchannel = USRP/127.0.0.1:34001:32001
+# In ASL3 rpt.conf, set duplex = 2 and rxchannel = USRP/127.0.0.1:34001:32001
 mode = "duplex"
 listen_port = 34001
 asl_port = 32001
 
-# 接收先用有效 SBC 音频判断 COS。用 --probe 核验亚音后可选 sq、in_rx、both。
+# Start with COS based on valid SBC audio. Verify tone squelch with --probe before choosing sq, in_rx or both.
 cos = "audio"
 tx_enabled = false
-expected_tx_hz = 0   # 0 不校验频率。启用发射前建议填入已核对的发射频率（整数 Hz）
-lead_ms = 100        # 起发前导静音，20 ms 的整数倍
-watchdog_ms = 400    # ASL 意外停止送帧时强制结束
-max_tx_seconds = 180 # 独立保护时限，正常限时由 ASL 设置
+expected_tx_hz = 0   # 0 skips the frequency check. Set the verified TX frequency in whole Hz before enabling TX.
+lead_ms = 100        # Leading silence in multiples of 20 ms.
+watchdog_ms = 400    # End transmission if ASL stops sending frames.
+max_tx_seconds = 180 # Independent TX limit. Configure the normal timeout in ASL.
 
-[rx] # 只将这台电台的接收音频和 COS 交给 ASL
-address = "AA:BB:CC:DD:EE:01" # 替换为电台蓝牙地址
-# 省略 model 时按下面的表查找。尚未核实 VR-N7600 的产品号时，请取消下一行的注释。
-# model = "vr-n7600"
-adapter = ""                  # 本机蓝牙 MAC。多适配器时留空需唯一匹配该电台的配对记录
-control_channel = 0           # 0 使用 SDP 自动发现
+[rx] # Only this radio supplies audio and COS to ASL.
+address = "AA:BB:CC:DD:EE:01" # Replace with the radio's Bluetooth address.
+adapter = ""                  # Local adapter MAC. With multiple adapters, leave blank only if exactly one is paired to this radio.
+control_channel = 0           # 0 enables SDP discovery.
 audio_channel = 0
 
-[tx] # 仅这台电台接收来自 ASL 的发射音频
-address = "AA:BB:CC:DD:EE:02" # 替换为另一台电台蓝牙地址
-# 省略 model 时按下面的表查找。尚未核实 VR-N7600 的产品号时，请取消下一行的注释。
-# model = "vr-n7600"
+[tx] # Only this radio receives TX audio from ASL.
+address = "AA:BB:CC:DD:EE:02" # Replace with the second radio's Bluetooth address.
 adapter = ""
 control_channel = 0
 audio_channel = 0
-
-[model_map]
-# 按 GET_DEV_INFO 日志的 model_key 填写。完整产品号 0xHHHH，短应答 compact-0xHH。
-# 电台单独设置的 model 优先。确认实机后，用 model_key 替换下行键名并取消注释。
-# 0xHHHH = "vr-n7600"
-0x0001 = "vr-n7500"

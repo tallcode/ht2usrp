@@ -12,7 +12,9 @@ esac
 
 source_version=$(dpkg-parsechangelog -S Version)
 tag=${1-v$source_version}
-if (( $# > 1 )) || [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+# dpkg compares numeric components by value. Never publish two spellings
+# of the same version (for example, 1.02.3 and 1.2.3).
+if (( $# > 1 )) || [[ ! $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
     echo 'Usage: scripts/build-deb.sh [vX.Y.Z]' >&2
     exit 2
 fi
@@ -20,7 +22,7 @@ version=${tag#v}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/src"
-cp -a Cargo.toml Cargo.lock Makefile LICENSE README.md CONFIGURATION.md PROTOCOL.md \
+cp -a Cargo.toml Cargo.lock Makefile LICENSE README.md README.en.md CONFIGURATION.md PROTOCOL.md \
     ht2usrp.service debian config src tests "$work/src/"
 export CARGO_TARGET_DIR="$root/target/deb"
 (

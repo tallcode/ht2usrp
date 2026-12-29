@@ -1,26 +1,27 @@
 # ht2usrp 配置参考
 
-[返回安装与运行指南](README.md) · [协议与实机验收](PROTOCOL.md)
+[安装与运行指南](README.md) · [English README](README.en.md) · [协议与实机验收](PROTOCOL.md)
 
-服务默认读取 `/etc/ht2usrp/config.toml`。首次安装 Debian 包时，这个文件只含帮助注释。用 `sudo ht2usrp setup` 生成配置，或参考 `/usr/share/doc/ht2usrp/examples/` 下的四份样例并用 `sudoedit /etc/ht2usrp/config.toml` 填写本机参数。向导和样例均默认禁发。请替换示例 MAC，并检查同机 ASL3 节点的 `duplex` 和端口。
+默认配置文件为 `/etc/ht2usrp/config.toml`。安装 `.deb` 后，文件里只有注释。运行 `sudo ht2usrp setup` 生成配置，或根据 `/usr/share/doc/ht2usrp/examples/` 下的样例，用 `sudoedit /etc/ht2usrp/config.toml` 填写本机参数。向导和样例均默认禁发。请替换示例 MAC，并核对同机 ASL3 节点的 `duplex` 和端口。
 
-| 部署 | VR-N7500 | VR-N7600 | TOML 结构 |
-| --- | --- | --- | --- |
-| 一台收发互斥 | [simplex.toml](config/examples/simplex.toml) | [vr-n7600.toml](config/examples/vr-n7600.toml) | `mode = "simplex"`，只写 `[rx]` |
-| 两台独立收发 | [duplex.toml](config/examples/duplex.toml) | [vr-n7600-duplex.toml](config/examples/vr-n7600-duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
+| 部署 | 样例 | TOML 结构 |
+| --- | --- | --- |
+| 单机收发互斥 | [simplex.toml](config/examples/simplex.toml) | `mode = "simplex"`，只写 `[rx]` |
+| 双机独立收发 | [duplex.toml](config/examples/duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
 
 ## 未配置与配置错误
 
-以下规则适用于桥接、`--check`、`--probe` 和 `bluetooth status` 读取配置时。空文件、纯空白和仅含注释的文件都视为未配置。`[rx]` 等空表会触发参数校验。
+以下规则适用于桥接、`--check`、`--probe` 和 `bluetooth status` 读取配置时。空文件、纯空白和仅含注释的文件都视为未配置。`[rx]` 等空表会触发参数校验。读取时允许指向普通文件的符号链接。配置须使用 UTF-8 编码，大小上限为 1 MiB。
 
 | 情况 | 程序行为 |
 | --- | --- |
 | 直接运行或通过 systemd 启动，默认文件缺失或配置为空 | 提示运行 `sudo ht2usrp setup`，退出码为 0。不会建立蓝牙连接、绑定 USRP 或反复启动 |
 | `--check`、`--probe` 或 `bluetooth status` 遇到默认文件缺失或配置为空 | 提示配置，退出码为 78。离线检查只有在运行配置完整有效时才成功 |
 | 用 `-c` 显式指定不存在的文件 | 报告路径错误，退出码为 2 |
-| 配置不可读、编码错误、TOML 语法错误或参数不合法 | 报告错误，退出码为 78。systemd 不会自动重试，请修正并重新校验 |
+| 符号链接失效、指向特殊文件、文件超过 1 MiB 或无读取权限 | 报告错误，返回 78。请检查路径和服务用户的读取权限 |
+| 编码错误、TOML 语法错误或参数不合法 | 报告错误，退出码为 78。systemd 不会自动重试，请修正并重新校验 |
 
-首次安装后服务处于停止状态。完成配置并通过 `ht2usrp --check` 后，用 `sudo systemctl start ht2usrp` 启动。需要开机自启时另行执行 `sudo systemctl enable ht2usrp`。安装、升级和卸载详见 [README](README.md#在-asl3-主机安装)。
+首次安装后服务保持停止，开机自启默认关闭。配置完成后先运行 `ht2usrp --check`。用 `sudo systemctl start ht2usrp` 单次启动，或用 `sudo systemctl enable --now ht2usrp` 同时启用开机自启并立即启动。安装、升级和卸载详见[安装指南](README.md#在-asl3-主机安装)。
 
 ## 顶层参数
 
@@ -54,70 +55,37 @@
 | --- | --- | --- |
 | `address` | 必填 | 远端电台的蓝牙 MAC，六组十六进制数，以冒号分隔。用 `ht2usrp bluetooth devices` 核对 |
 | `adapter` | `""` | 本机控制器 MAC，用 `ht2usrp bluetooth adapters` 核对。配置中不能填 `hci0`。多个控制器且留空时，常驻服务和只读探测均要求唯一匹配已配对的控制器。日常使用推荐明确填写 MAC |
-| `model` | 可省略 | `"vr-n7500"` 或 `"vr-n7600"`。未填时只查 `GET_DEV_INFO` 的产品号，无法确认则使用 bitpool 18、预缓存 0 ms |
 | `control_channel` | `0` | GAIA 控制通道，0 为 SDP 自动发现，手动指定 1–30 |
 | `audio_channel` | `0` | BS AOC 音频通道，范围同上。手动指定的两个通道必须不同 |
-| `tx_bitpool` | 由型号决定 | SBC 发射位池，只能取 18 或 40 |
-| `tx_prebuffer_ms` | 由型号决定 | 发送前等待积累的音频时长，0–300 毫秒，步长 20 毫秒，包含前导静音 |
+| `tx_bitpool` | 可省略 | SBC 发射位池，只能取 18 或 40 |
+| `tx_prebuffer_ms` | 可省略 | 发送前等待积累的音频时长，0–300 毫秒，步长 20 毫秒，包含前导静音 |
 
-## 机型识别与手动覆盖
+首次发送前，程序会积累 `tx_prebuffer_ms` 指定的音频时长，前导静音 `lead_ms` 计入缓存。预缓存会增加起发延时。短通联正常松键时可提前发送已缓存的部分。单机在预缓存期间检测到收信会取消整段发射请求。
 
-型号表 `[model_map]` 是可选的顶层表，对单机、双机、两块蓝牙适配器都适用。它可以放在配置末尾。两个角色共用一张表，按各自的 `GET_DEV_INFO` 回包独立查找。改名不影响结果。
+## 双蓝牙适配器
 
-```toml
-[model_map]
-0x0001 = "vr-n7500"
-# 确认实机的 model_key 后，按实际返回的格式增加一行。
-# 0xHHHH = "vr-n7600"
-# compact-0xHH = "vr-n7600"
-```
-
-- 内置映射只有完整产品号 `0x0001`。配置中的同键值优先，未写的键仍沿用内置表。完整产品号 `0x0002` 对应 VR-N76 手台。**VR-N7600 暂无默认映射。** 不要照抄型号数字、固件号或蓝牙名作为产品号。
-- 表中的键须使用四位十六进制产品号 `0xHHHH`，或短应答的一字节编号 `compact-0xHH`。例如 `compact-0x01` 和 `0x0001` 是两个不同的键。十六进制数字大小写均可，同一个编号重复定义会报错。值只能是已支持的机型。短编号可能被多个产品共用，无法唯一判断时，建议只为单台电台写 `model`。
-- 优先级从高到低为单项 `tx_bitpool`、`tx_prebuffer_ms` 覆盖，单台电台的 `model`，`[model_map]` 查表结果，最后是备用的 18 / 0 ms。发射参数只取实际输出电台。识别不会改变 MAC、角色、`tx_enabled` 或频率检查。
-- `setup` 会沿用原表。匹配成功时省略单台的 `model`，以后改表即可。没有匹配时要求按机身型号手选或退出。手选后向导写入单台的 `model`，以后需要跟随映射表时删除这一行。
-
-### 添加实机映射
-
-1. 在维护窗口停用服务，保持禁发。运行 `ht2usrp --probe 60`，按角色与 MAC 核对 `GAIA` 日志中的产品号、硬件和固件。记下 `GET_DEV_INFO` 一行的 `model_key`。遇到无法确认的编号，先使用单台 `model = "vr-n7600"`。
-2. 在 `[model_map]` 下用日志中完整的键替换示例占位符，只添加经过核实的对应行。若要让原来手选的电台跟随表，移除其 `model`。服务不会主动改写配置。
-3. 用 `ht2usrp --check` 验证语法，再用 `ht2usrp --probe 60` 核对。日志中的 `configured_model=auto` 代表未指定单台型号，`detected_model` 显示查表结果，`unknown` 和 `unsupported` 分别表示未知和已知其他产品。确认后启动服务，运行中的进程需要重启才会重新读表。无需重新配对或编译。`--check` 会列出合并后的完整表，但离线时无法确定设备会返回哪个产品号。
-
-## 混合机型和双适配器
-
-以下是可直接用 `--check` 检查的完整示例。VR-N7500 收信，VR-N7600 发射。替换四个 MAC 后再连接硬件。若共用一块控制器，两个 `adapter` 填相同的本机 MAC。
+下面的双机示例可以直接用 `--check` 验证。连接硬件前，请替换两个电台和两个本机适配器的 MAC。若共用一块控制器，两个 `adapter` 填相同的本机 MAC。
 
 ```toml
 mode = "duplex"
 tx_enabled = false
 
 [rx]
-address = "AA:BB:CC:DD:EE:01"
-adapter = "02:00:00:00:00:01"
-model = "vr-n7500"
+address = "AA:BB:CC:DD:EE:01" # RX radio
+adapter = "02:00:00:00:00:01" # Local RX adapter
 
 [tx]
-address = "AA:BB:CC:DD:EE:02"
-adapter = "02:00:00:00:00:02"
-model = "vr-n7600"
+address = "AA:BB:CC:DD:EE:02" # TX radio
+adapter = "02:00:00:00:00:02" # Local TX adapter
 ```
-
-| 发射端型号 | 默认 bitpool | 默认预缓存 |
-| --- | --- | --- |
-| 未识别且未指定，或 VR-N7500 | 18 | 0 毫秒 |
-| VR-N7600 | 40 | 300 毫秒 |
-
-- `model = "vr-n7600"` 采用一台 [上游实测样机](https://github.com/bertonumber1/KY-Benny-HTC/blob/ab4354e3f087468f281068a327e671c50ebe70ec/FINDINGS.txt#L554-L586) 的发射参数作为起点。每 20 ms 的 5 个 SBC 帧分为 3 帧和 2 帧两个 AOC 包。接收按实际帧头处理，可接收每包 7 帧、bitpool 18 的音频。
-- `tx_bitpool` 可单独设为 18 或 40。`tx_prebuffer_ms` 可设为 0–300 ms 的 20 ms 整数倍。首次发送前攒够指定长度的音频，再按 20 ms 节拍续送。前导静音 `lead_ms` 计入这段缓存。短通联正常松键可提前发送已缓存的部分。预缓存会增加起发延时。在单机预缓存期间若检测到收信，整段请求作废。
-- 部分 N7600 样机收信后可能保持约 5 秒的 TX 状态位。程序保留已接收的尾音，期间拒绝在该机上起发。双机 RX 的忙位不会阻止独立 TX 工作。见[状态记录](PROTOCOL.md#vr-n7600-的兼容性边界)。
 
 ## 选择 COS
 
 | `cos` | 判定方法 |
 | --- | --- |
 | `"audio"` | 默认。以成功解码的 RX 音频包判定，静音包也有效。收到结束帧或超过 180 ms 无包后排空缓存并释放 |
-| `"sq"` | HT 状态 `isSq` |
-| `"in_rx"` | HT 状态 `isInRx` |
+| `"sq"` | 电台状态 `isSq` |
+| `"in_rx"` | 电台状态 `isInRx` |
 | `"both"` | 上述两位同时为真 |
 
 三个状态模式会在状态有效而音频暂缺时送静音。先确认所选模式不会因错亚音、空闲背景或电台本地提示音打开 ASL。程序保留 DTMF 音频供 ASL 处理。单机起发另检查接收缓存、COS、`isSq` 和 `isInRx`，双机不使用 RX 的忙状态阻止 TX。
@@ -126,7 +94,9 @@ model = "vr-n7600"
 
 ## 配置保存与日志
 
-`setup` 遇到文件缺失、零字节、纯空白或随包提供的原始注释模板时，按首次配置处理，跳过覆盖确认和备份。**自行填写的注释仍会备份。** 替换用户配置前，向导会提示确认并在同一目录生成 `ht2usrp-*.toml.bak`。新文件保留已有的有效 `[model_map]`，其余设置重新生成并禁发。
+`sudo ht2usrp setup` 会在配对前创建缺失的默认目录 `/etc/ht2usrp/`。若用 `-c` 指定其他路径，须事先创建父目录。为防止误改链接目标，向导拒绝覆盖符号链接。
+
+向导遇到文件缺失、零字节、纯空白或随包提供的原始注释模板时，按首次配置处理，跳过覆盖确认和备份。**自行填写的注释仍会备份。** 替换用户配置前，向导会提示确认并在同一目录生成 `ht2usrp-*.toml.bak`。新配置默认禁发，请重新核对端口、静噪判据和时序参数。
 
 向导以 0644 权限保存运行配置，使用同目录的隐藏锁文件（默认 `.config.toml.lock`）协调多个向导。保存前和备份后都会核对原内容，目标变化时停止替换。向导退出时自动释放锁，锁文件保留。请勿手动删除锁文件，或在向导运行期间同时编辑配置。
 
@@ -134,7 +104,7 @@ model = "vr-n7600"
 
 ## 修改后如何验证
 
-1. 用 `ht2usrp -c /etc/ht2usrp/config.toml --check` 检查语法和生效的发射参数。该命令不访问硬件。
+1. 用 `ht2usrp -c /etc/ht2usrp/config.toml --check` 检查语法和离线计算的发射参数。该命令不访问硬件。
 2. 在维护窗口停止正在运行的服务，再用 `ht2usrp --probe 60` 检查信道、静噪和实际收音。若控制器关闭，先检查 `ht2usrp bluetooth adapters`。只读探测不会开启控制器。
 3. 确认目标配置后执行 `sudo systemctl restart ht2usrp`。程序启动时读取配置，蓝牙重连不会重新加载文件。服务固定使用 `/etc/ht2usrp/config.toml`，临时传给命令行的 `-c` 只对当次调用生效。
 4. 用 `sudo journalctl -u ht2usrp -n 80 --no-pager` 核对 `Bridge ready` 中的角色、MAC、发射权限、bitpool 和预缓存。如果要恢复向导备份，先检查备份中的发射开关，按向导打印的路径还原，并确保服务的动态用户能读取配置。
