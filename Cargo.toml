@@ -1,0 +1,29 @@
+[package]
+name = "ht2usrp"
+version = "0.3.5"
+license-file = "LICENSE"
+repository = "https://github.com/tallcode/ht2usrp"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+
+[dependencies]
+anyhow = "1"
+futures-lite = { version = "2", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs"] }
+clap = { version = "4", features = ["derive"] }
+socket2 = "0.6"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+tokio = { version = "1.54.1", features = ["rt", "macros", "net", "signal", "time", "sync", "io-std", "io-util"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+zbus = { version = "5.19", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
+zbus = { version = "5.19", default-features = false, features = ["tokio", "bus-impl"] }
