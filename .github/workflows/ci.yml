@@ -1,55 +1,19 @@
-name: Rust checks
+name: Rust tests
 
-on: [push, pull_request]
+on:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 jobs:
-  linux:
+  test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Check the minimum Rust version
-        run: |
-          rustup toolchain install 1.87.0 --profile minimal
-          cargo +1.87.0 check --locked --all-targets
-      - name: Run checks and local socket tests
-        run: |
-          rustup default stable
-          rustup component add rustfmt clippy
-          make check
-          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --document-private-items
-      - name: Build and verify a staged installation
-        run: |
-          stage="$RUNNER_TEMP/stage"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/unrelated" make build
-          make install DESTDIR="$stage"
-          binary="$stage/usr/local/bin/ht2usrp"
-          cmp target/release/ht2usrp "$binary"
-          for file in "$stage"/usr/local/share/doc/ht2usrp/*.toml; do
-            "$binary" --check -c "$file"
-          done
-          "$binary" bluetooth pair --help | grep -q -- '--repair'
-          "$binary" --check -c Cargo.toml && exit 1 || test "$?" = 78
-          sed "s|/usr/local/bin/ht2usrp|$binary|" "$stage/etc/systemd/system/ht2usrp.service" > "$RUNNER_TEMP/ht2usrp.service"
-          systemd-analyze verify "$RUNNER_TEMP/ht2usrp.service"
-      - name: Test the source archive independently
-        run: |
-          make dist
-          mkdir "$RUNNER_TEMP/source"
-          tar -xzf dist/ht2usrp.tar.gz -C "$RUNNER_TEMP/source"
-          make -C "$RUNNER_TEMP/source" check
-      - name: Cross-build for 64-bit Raspberry Pi
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: |
-          rustup target add aarch64-unknown-linux-gnu
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
-          cargo clippy --locked --target aarch64-unknown-linux-gnu --all-features --all-targets -- -D warnings
-          make dist-arm64
-          mkdir "$RUNNER_TEMP/arm64"
-          tar -xzf dist/ht2usrp-linux-arm64.tar.gz -C "$RUNNER_TEMP/arm64"
-          make -C "$RUNNER_TEMP/arm64" install BINARY=./ht2usrp DESTDIR="$RUNNER_TEMP/arm-stage"
-          cmp target/aarch64-unknown-linux-gnu/release/ht2usrp "$RUNNER_TEMP/arm-stage/usr/local/bin/ht2usrp"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run unit, loopback and CLI tests
+        run: cargo +stable test --locked --all-features

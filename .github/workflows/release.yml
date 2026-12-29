@@ -1,0 +1,76 @@
+name: Release Linux packages
+run-name: Linux x64 and Raspberry Pi ARM64 · ${{ github.ref_name }}
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x64
+            runner: ubuntu-24.04
+            arch: x64
+            deb_arch: amd64
+          - platform: Raspberry Pi 64-bit
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            deb_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    # Build natively against Debian 12's glibc on both runners.
+    container: rust:1-bookworm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCH: ${{ matrix.arch }}
+      PACKAGE: ht2usrp-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build the native release package
+        run: |
+          test "$(dpkg --print-architecture)" = "${{ matrix.deb_arch }}"
+          rustc -vV
+          make "dist-$ARCH"
+
+      - name: Verify archive, installation and example configurations
+        run: |
+          unpack="$RUNNER_TEMP/unpack"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$unpack"
+          tar -xzf "dist/$PACKAGE" -C "$unpack"
+          make -C "$unpack" install BINARY=./ht2usrp DESTDIR="$stage"
+          binary="$stage/usr/local/bin/ht2usrp"
+          docs="$stage/usr/local/share/doc/ht2usrp"
+          cmp "$unpack/ht2usrp" "$binary"
+          cmp LICENSE "$docs/LICENSE"
+          cmp ht2usrp.service "$stage/etc/systemd/system/ht2usrp.service"
+          "$binary" --version
+          for file in simplex.toml duplex.toml vr-n7600.toml vr-n7600-duplex.toml; do
+            "$binary" --check -c "$docs/$file" 2>&1 | grep -F 'TX enabled=false'
+          done
+          cd dist
+          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+          sha256sum --check "$PACKAGE.sha256"
+
+      - name: Upload package and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: ht2usrp-linux-${{ matrix.arch }}
+          path: |
+            dist/${{ env.PACKAGE }}
+            dist/${{ env.PACKAGE }}.sha256
+          if-no-files-found: error
+          compression-level: 0

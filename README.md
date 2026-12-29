@@ -12,7 +12,7 @@ ht2usrp 用 Rust 将威诺 VR-N7500 / VR-N7600 的经典蓝牙音频和收发状
 
 ## 快速开始
 
-1. 在树莓派上选择[预编译包](#使用-64-位树莓派预编译包)或[源码构建](#从源码构建)。已有节点请先看[升级步骤](#安装位置与升级)。
+1. 选择[Linux x64 或树莓派预编译包](#使用预编译包)或[源码构建](#从源码构建)。已有节点请先看[升级步骤](#安装位置与升级)。
 2. 断开手机和 HTCommander，选择固定 FM 存储信道，关闭扫描、双守候和音频中继。执行 `sudo ht2usrp setup`，核对电台 MAC，完成配对和连接测试后保存。
 3. 保持 `tx_enabled = false`，执行 `ht2usrp --check` 和 `ht2usrp --probe 60`，用实际收音核对频率、静噪和音频。
 4. [接入 ASL3](#3-接入已有-asl3-节点) 后运行 `sudo systemctl enable --now ht2usrp`。先确认日志出现 `Bridge ready`，再核对有效收音期间的 `RX COS` 和 ASL3 包计数。
@@ -39,25 +39,43 @@ ht2usrp 用 Rust 将威诺 VR-N7500 / VR-N7600 的经典蓝牙音频和收发状
 
 应用、SBC 编解码、重采样、GAIA、SDP 和 USRP 均用 Rust 实现。程序直接使用 Linux 蓝牙套接字与 BlueZ 的 D-Bus 接口。运行时需要带 Classic Bluetooth、L2CAP 和 RFCOMM 支持的 Linux、系统蓝牙服务与正常配对的设备。无需 Python、FFmpeg、`libsbc`、`sdptool` 或声卡。预编译包使用系统 glibc 和 libgcc。编译时需要 Rust 1.87 或更高版本、Cargo 和系统链接器。首次构建需联网下载 Cargo.lock 锁定的依赖，或预先准备相应的 Cargo 缓存。
 
-### 使用 64 位树莓派预编译包
+### 使用预编译包
 
-如果拿到的是 `ht2usrp-linux-arm64.tar.gz`，可在 64 位 Debian 12 ARM64 或兼容系统上使用。先用 `dpkg --print-architecture` 确认是 `arm64`。若为 `armhf`，请按下节从源码编译。预编译包无需安装 Rust。
+在 [Actions → Release Linux packages](https://github.com/tallcode/ht2usrp/actions/workflows/release.yml) 打开对应版本标签的成功运行，从 **Artifacts** 下载与主机架构对应的 ZIP。每个 ZIP 包含安装包和同名的 `.sha256` 校验文件。使用预编译包无需在本机安装 Rust。
+
+两个包都在 Debian 12（Bookworm）环境构建。先在目标主机上运行 `dpkg --print-architecture` 选择安装包。
+
+| 系统架构 | 适用主机 | Actions 下载项 | ZIP 内的安装包 |
+| --- | --- | --- | --- |
+| `amd64` | Intel / AMD 64 位 Linux | `ht2usrp-linux-x64` | `ht2usrp-linux-x64.tar.gz` |
+| `arm64` | 运行 64 位系统的树莓派 | `ht2usrp-linux-arm64` | `ht2usrp-linux-arm64.tar.gz` |
+
+32 位树莓派系统（`armhf`）请按下节从源码编译。首次安装时，在目标主机的 ZIP 下载目录中执行以下命令。升级已有节点请先看[升级步骤](#安装位置与升级)。
 
 ```sh
-mkdir -p ht2usrp-arm64
-tar -xzf ht2usrp-linux-arm64.tar.gz -C ht2usrp-arm64
-cd ht2usrp-arm64
+(
+set -e
 sudo apt update
-sudo apt install bluez make
+sudo apt install bluez make unzip
+case "$(dpkg --print-architecture)" in
+  amd64) package=ht2usrp-linux-x64 ;;
+  arm64) package=ht2usrp-linux-arm64 ;;
+  *) echo "请从源码构建" >&2; exit 1 ;;
+esac
+unzip "$package.zip" -d "$package"
+cd "$package"
+sha256sum -c "$package.tar.gz.sha256"
+tar -xzf "$package.tar.gz"
 ./ht2usrp --version
 sudo systemctl enable --now bluetooth
 sudo make install BINARY=./ht2usrp
 sudo systemctl daemon-reload
+)
 ```
 
 ### 从源码构建
 
-已有源码目录可直接构建。要传到树莓派，可在开发机运行 `make dist` 生成源码包 `dist/ht2usrp.tar.gz`。在树莓派的空目录中解包，避免把开发机的可执行文件带到不同架构的主机上。
+已有源码目录可直接构建。要传到树莓派，可在开发机运行 `make dist` 生成源码包 `dist/ht2usrp.tar.gz`。在目标主机的空目录中解包，避免把开发机的可执行文件带到不同架构的主机上。
 
 ```sh
 mkdir -p ht2usrp
@@ -65,7 +83,7 @@ tar -xzf ht2usrp.tar.gz -C ht2usrp
 cd ht2usrp
 ```
 
-在树莓派的项目目录执行以下命令。如果系统提供的 `rustc` 版本低于 1.87，先用 [rustup](https://rustup.rs/) 安装较新的稳定版工具链。编译和测试使用普通用户身份。
+在目标主机的项目目录执行以下命令。如果系统提供的 `rustc` 版本低于 1.87，先用 [rustup](https://rustup.rs/) 安装较新的稳定版工具链。编译和测试使用普通用户身份。
 
 ```sh
 sudo apt update
@@ -82,7 +100,7 @@ sudo systemctl daemon-reload
 
 安装后 systemd 直接运行 `/usr/local/bin/ht2usrp`。文档和样例在 `/usr/local/share/doc/ht2usrp`，服务文件在 `/etc/systemd/system/ht2usrp.service`。安装不会创建或覆盖运行配置，不会改动 ASL3 或自动启动发射。
 
-**升级已有节点时，在维护窗口先停止旧服务。** 以下命令从已解压的 ARM64 安装包目录执行。源码用户先用普通用户运行 `make build`，安装时改用 `sudo make install`。保留旧安装包以便回退。若定制过 systemd 单元，请先备份，安装会同时替换程序和单元文件。
+**升级已有节点时，在维护窗口先停止旧服务。** 以下命令从已解压的对应架构安装包目录执行。源码用户先用普通用户运行 `make build`，安装时改用 `sudo make install`。保留旧安装包以便回退。若定制过 systemd 单元，请先备份，安装会同时替换程序和单元文件。
 
 ```sh
 sudo systemctl stop ht2usrp
@@ -332,9 +350,10 @@ sudo journalctl -u ht2usrp -n 80 --no-pager
 | 一次完成检查与测试 | `make check` | 依次运行 `make lint` 和 `make test` |
 | 查看内部模块文档 | `cargo doc --locked --no-deps --document-private-items` | 打开 `target/doc/ht2usrp/index.html` |
 | 打包源码 | `make dist` | 生成 `dist/ht2usrp.tar.gz` |
+| 打包 Linux x64 | `make dist-x64` | 生成 `dist/ht2usrp-linux-x64.tar.gz`，目标为 `x86_64-unknown-linux-gnu` |
 | 打包 Linux ARM64 | `make dist-arm64` | 生成 `dist/ht2usrp-linux-arm64.tar.gz`，需要 `aarch64-unknown-linux-gnu` 标准库及可用的目标链接器和系统库 |
 
-构建、安装和 ARM64 打包默认统一使用项目下的 `target/`，不受个人 `CARGO_TARGET_DIR` 设置影响。自定义目录时给两条命令传入相同的 Make 参数，例如 `make build TARGET_DIR=out` 和 `sudo make install TARGET_DIR=out`。安装预编译包仍可使用 `BINARY=./ht2usrp`。`DIST_DIR` 可以另行指定压缩包的输出位置。
+构建、安装和两种架构的打包默认统一使用项目下的 `target/`，不受个人 `CARGO_TARGET_DIR` 设置影响。自定义目录时给两条命令传入相同的 Make 参数，例如 `make build TARGET_DIR=out` 和 `sudo make install TARGET_DIR=out`。安装预编译包仍可使用 `BINARY=./ht2usrp`。`DIST_DIR` 可以另行指定压缩包的输出位置。
 
 ### 源码分工
 
@@ -350,7 +369,14 @@ sudo journalctl -u ht2usrp -n 80 --no-pager
 | `audio.rs`、`sbc.rs` | AOC 封装、重采样和 SBC 编解码 |
 | `runtime.rs`、`failure.rs`、`service.rs` | 会话、故障分类、退出清理、重连与 systemd 通知 |
 
-仓库的 Linux CI 检查最低 Rust 版本、格式、Clippy、测试、文档、示例配置、临时安装、systemd 单元、源码包解压构建和 ARM64 交叉打包。源码包包含 `src/` 及 `tests/` 下的嵌套模块。
+### GitHub Actions
+
+| 工作流 | 触发条件 | 执行内容 |
+| --- | --- | --- |
+| [Rust tests](.github/workflows/ci.yml) | 仅推送到 `main` 分支 | 运行 Rust 单元、回环和 CLI 测试 |
+| [Release Linux packages](.github/workflows/release.yml) | 仅推送 `vX.Y.Z` 格式的版本标签 | 在原生 x64 和 ARM64 运行器上分别构建、试装、验证四份禁发配置并上传安装包及 SHA-256 校验文件 |
+
+版本号的三段都必须是数字，支持多位数。例如 `v0.3.5` 和 `v1.10.12` 会触发打包，`v0.3`、`0.3.5` 和 `v0.3.5-rc.1` 不会触发。推送标签前，先确认目标提交已通过测试，且标签与 `Cargo.toml` 中的版本一致。构建产物保存在对应的 Actions 运行中。
 
 在 macOS 上运行 Clippy 只会检查当前平台启用的代码。修改 Linux 蓝牙套接字或 systemd 通知逻辑后，安装对应 Rust 目标，再检查 Linux 条件编译分支。
 
@@ -366,6 +392,6 @@ cargo clippy --locked --all-targets --all-features --target aarch64-unknown-linu
 
 ## 许可证与本地配置
 
-本项目使用 [MIT + No Capture License 1.1](LICENSE)（`LicenseRef-MITNC-1.1`），属于源代码可用许可。分发和使用条件见 [LICENSE](LICENSE) 和 [MITNC 上游说明](https://github.com/the-shop/mitnc)。第三方依赖沿用各自的许可证。
+本项目采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。使用和分发条件详见 [LICENSE](LICENSE) 与 [上游 1.0 版原文](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE)。第三方依赖沿用各自的许可证。
 
 请保留四份示例配置的占位地址和默认禁发设置。本机配置建议存放在 `/etc/ht2usrp.toml`，或在仓库内使用 `*.local.toml`。提交前检查 `git status --short`，避免把设备地址、配对记录、日志和抓包加入仓库。
