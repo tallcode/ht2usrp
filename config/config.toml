@@ -1,0 +1,4 @@
+# ht2usrp 尚未配置。运行 sudo ht2usrp setup 完成电台配对和配置。
+# 检查配置：ht2usrp --check
+# 配置示例：/usr/share/doc/ht2usrp/examples/
+# 使用说明：https://github.com/tallcode/ht2usrp

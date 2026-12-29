@@ -80,7 +80,7 @@ HTCommander 在找不到 BS AOC 时尝试 `0x1203`，但 Linux 自动筛选依�
 - 发射以 `00` 携带 SBC 数据起发。32 kHz、单声道、16 blocks、8 subbands、loudness，每帧 128 个采样、4 ms。20 ms USRP 音频重采样到 640 个采样，正好 5 帧。接收按实际 SBC 头解析，取实际帧数，允许与发射方向的 bitpool 不同。
 - 完整结束帧为 `7E 01 00 01 00 00 00 00 00 00 7E`。HTCommander 与 SvxLink 版本一致，BenLink 示例用另一种填充。结束后读取实际 TX 状态，不能把写 socket 成功当作已松键。异常时禁止盲发切换式 PTT 命令。断链时软件无法保证送达结束帧，应同时配置电台硬件 TOT。
 
-单机的发射参数从 `[rx]` 读取，双机从 `[tx]` 读取。旧配置保留 bitpool 18、发送前缓存 0 ms。选择 `model = "vr-n7600"` 时默认 40 和 300 ms。可用 `tx_bitpool` 和 `tx_prebuffer_ms` 分别覆盖，后者范围 0–300 ms，单位步长 20 ms。若 RX 为 N7600、TX 为 N7500，仅在 RX 端注明 N7600 不会改变 TX 编码。
+单机的发射参数从 `[rx]` 读取，双机从 `[tx]` 读取。VR-N7500 和未识别且未指定的机型默认使用 bitpool 18、发送前缓存 0 ms。选择 `model = "vr-n7600"` 时默认 40 和 300 ms。可用 `tx_bitpool` 和 `tx_prebuffer_ms` 分别覆盖，后者范围 0–300 ms，单位步长 20 ms。若 RX 为 N7600、TX 为 N7500，仅在 RX 端注明 N7600 不会改变 TX 编码。
 
 | TX bitpool | SBC 帧头前三字节 | 单帧长度 | 20 ms 的 AOC 分包（未转义的 SBC 负载） |
 | --- | --- | --- | --- |
@@ -146,6 +146,17 @@ ASL3 的 `chan_usrp` 对语音和松键包共用一个递增的 32 位序号。�
 先禁发检查。记录每台电台在无信号、无亚音、错亚音、正确亚音静载波和讲话时的 isSq、isInRx、RSSI、AOC 音频起止和 ASL 的 `usrp show`。确认哪一位或哪种组合代表有效 COS。其他机型的[接收实测](https://github.com/TechIdiots-LLC/airscribe/blob/main/docs/bluetooth.md#L134-L149)与[发射实测](https://github.com/chengmania/UVProTermBT/blob/master/docs/GAIA_AUDIO_SSTV.md#L87-L99)只能作为对照。
 
 随后在受控射频环境验证起发延迟、首尾音、DTMF、ASL 的 CW 和播报、并发收发期间 RX 连续性、松键以及断链保护。双机要区分蓝牙掉帧和射频失敏。上线前确认失联不会持续发射，重连后不会重放旧音频。
+
+### 软件包验收
+
+CI 和发布工作流在两个架构上执行[软件包生命周期测试](https://github.com/tallcode/ht2usrp/blob/main/tests/deb-lifecycle.sh)。脚本会安装、升级、移除并清除软件包，**仅在全新的 Debian 12 临时容器中运行**。验收项目如下。
+
+1. 首次安装检查程序版本、服务单元和开机自启状态。服务默认禁用，安装脚本不应启动它。逐个检查四份样例的 `TX enabled=false`。
+2. 对默认注释模板、缺失的默认配置文件、空文件和自定义注释分别启动程序。应提示 `sudo ht2usrp setup`，正常退出。`--check`、`--probe` 和 `bluetooth status` 应返回 78。无效 TOML 在桥接模式下也应返回 78。
+3. 分别在开启和关闭开机自启的状态下升级，确认开机设置不变，`/etc/ht2usrp/config.toml` 内容逐字节相同。
+4. 普通卸载保留配置，彻底清除时删除包管理的配置和向导锁文件，保留用户的配置备份。
+
+容器不运行完整的 systemd 和电台链路。真实节点还应确认升级期间现有通联未中断，在维护窗口重启后能恢复收音。参阅[安装和升级指南](README.md#在-asl3-主机安装)。
 
 ### 实机回归记录
 

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+# --no-start also omits debhelper's stop-on-removal fragment.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop ht2usrp.service >/dev/null || true
+fi
+
+#DEBHELPER#

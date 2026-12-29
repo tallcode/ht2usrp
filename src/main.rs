@@ -23,9 +23,9 @@ mod setup;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use cli::Cli;
+use cli::{Bluetooth, Cli, Command, DEFAULT_CONFIG};
 use config::StationConfig;
-use std::process::ExitCode;
+use std::{io::ErrorKind, path::Path, process::ExitCode};
 
 fn init_logging() {
     use tracing_subscriber::{
@@ -58,28 +58,68 @@ impl std::fmt::Display for InvalidConfig {
     }
 }
 
+/// A fresh installation is a clean stop for the bridge. Explicit checks,
+/// probes and status queries must report that there is no station to use.
+fn read_station(args: &Cli, path: &Path) -> Result<Option<StationConfig>> {
+    let contents = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if args.config.is_some() {
+                return Err(error).with_context(|| path.display().to_string());
+            }
+            Vec::new()
+        }
+        Err(error) => {
+            return Err(error)
+                .context(InvalidConfig)
+                .with_context(|| path.display().to_string())
+        }
+    };
+    let station = config::file::parse_station(&contents)
+        .context(InvalidConfig)
+        .with_context(|| path.display().to_string())?;
+    if station.is_none() {
+        let instruction = if path == Path::new(DEFAULT_CONFIG) {
+            "请运行 sudo ht2usrp setup 完成配置。"
+        } else {
+            "请运行 sudo ht2usrp setup 并用 -c 指定同一配置文件。"
+        };
+        let hint = format!(
+            "ht2usrp 尚未配置（{}）。{instruction}\n示例目录 /usr/share/doc/ht2usrp/examples/",
+            path.display()
+        );
+        if args.check || args.probe.is_some() || args.command.is_some() {
+            return Err(anyhow::anyhow!(hint)).context(InvalidConfig);
+        }
+        eprintln!("{hint}");
+    }
+    Ok(station)
+}
+
 fn run() -> Result<()> {
     let args = Cli::parse();
+    anyhow::ensure!(
+        args.command.is_none() || (!args.check && args.probe.is_none()),
+        "--check/--probe cannot be combined with a subcommand"
+    );
+    let path = args.config.as_deref().unwrap_or(Path::new(DEFAULT_CONFIG));
+    let station = match &args.command {
+        None | Some(Command::Bluetooth(Bluetooth::Status)) => read_station(&args, path)?,
+        _ => None,
+    };
     if let Some(command) = args.command {
-        anyhow::ensure!(
-            !args.check && args.probe.is_none(),
-            "--check/--probe cannot be combined with a subcommand"
-        );
         anyhow::ensure!(cfg!(target_os = "linux"), "蓝牙管理需要 Linux 和 BlueZ");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let result = rt.block_on(setup::run(command, &args.config));
+        let result = rt.block_on(setup::run(command, path, station.as_ref()));
         // A cancelled pairing prompt can still be waiting on a terminal read.
         rt.shutdown_background();
         return result;
     }
-    let data = std::fs::read(&args.config).with_context(|| args.config.display().to_string())?;
-    let cfg = std::str::from_utf8(&data)
-        .context("configuration must be UTF-8")
-        .and_then(StationConfig::parse)
-        .context(InvalidConfig)
-        .with_context(|| args.config.display().to_string())?;
+    let Some(cfg) = station else {
+        return Ok(());
+    };
     if args.check {
         let output = cfg.output();
         eprintln!(

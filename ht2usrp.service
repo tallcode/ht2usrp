@@ -2,13 +2,12 @@
 Description=VR-N7500 and VR-N7600 Bluetooth interface for ASL3 chan_usrp
 Wants=bluetooth.service
 After=bluetooth.service
-ConditionPathExists=/etc/ht2usrp.toml
 
 [Service]
 Type=simple
 DynamicUser=yes
-ExecStart=/usr/local/bin/ht2usrp -c /etc/ht2usrp.toml
-Restart=always
+ExecStart=/usr/bin/ht2usrp
+Restart=on-failure
 RestartPreventExitStatus=78
 NotifyAccess=main
 WatchdogSec=30s

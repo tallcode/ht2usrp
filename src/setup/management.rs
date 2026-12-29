@@ -7,7 +7,7 @@ use crate::{
     pairing,
 };
 use anyhow::{ensure, Context, Result};
-use std::{fs, path::Path, time::Duration};
+use std::time::Duration;
 use zbus::Connection;
 
 pub(super) fn list(all: &Inventory, adapter: Option<&str>, mac: Option<&str>) -> Result<usize> {
@@ -36,7 +36,7 @@ pub(super) async fn manage(
     all: &Inventory,
     action: Bluetooth,
     input: &Input,
-    path: &Path,
+    station: Option<&StationConfig>,
 ) -> Result<()> {
     match action {
         Bluetooth::Adapters => {
@@ -57,9 +57,7 @@ pub(super) async fn manage(
             );
         }
         Bluetooth::Status => {
-            let cfg = StationConfig::parse(
-                &fs::read_to_string(path).with_context(|| path.display().to_string())?,
-            )?;
+            let cfg = station.context("尚未配置，请运行 sudo ht2usrp setup")?;
             for (role, radio) in cfg.radios() {
                 println!(
                     "{role} {}  adapter={}",

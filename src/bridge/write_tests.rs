@@ -3,8 +3,8 @@ use super::*;
 use crate::radio::RadioStatus;
 use futures_lite::future::poll_once;
 
-const SIMPLEX: &str = include_str!("../../simplex.toml");
-const DUPLEX: &str = include_str!("../../duplex.toml");
+const SIMPLEX: &str = include_str!("../../config/examples/simplex.toml");
+const DUPLEX: &str = include_str!("../../config/examples/duplex.toml");
 
 fn report() -> StatusReport {
     StatusReport {

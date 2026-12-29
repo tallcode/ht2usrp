@@ -1,0 +1,19 @@
+Source: ht2usrp
+Section: hamradio
+Priority: optional
+Maintainer: tallcode <1323833+tallcode@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/tallcode/ht2usrp
+
+Package: ht2usrp
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, bluez
+Description: Bluetooth radio bridge for AllStarLink USRP
+ Connect a Vero VR-N7500 or VR-N7600 to a local ASL3 node over Classic
+ Bluetooth. Supports simplex and two-radio duplex installations with
+ one or two Bluetooth adapters.
+ .
+ Run sudo ht2usrp setup to pair radios and generate a receive-only
+ configuration. Enable the systemd service separately when ready.

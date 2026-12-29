@@ -1,0 +1,49 @@
+name: Build and test native Debian packages
+description: Exercise real dpkg upgrades on both supported architectures in a disposable Bookworm container.
+inputs:
+  arch:
+    description: Debian architecture
+    required: true
+  tag:
+    description: Version tag for the package to verify
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install packaging tools
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        ARCH: ${{ inputs.arch }}
+      run: |
+        test "$(dpkg --print-architecture)" = "$ARCH"
+        apt-get update
+        apt-get install -y --no-install-recommends build-essential dpkg-dev debhelper systemd
+    - name: Check tag handling and build two versions
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        ARCH: ${{ inputs.arch }}
+      run: |
+        for invalid in 1.0.0 v1.2 v1.0.0-rc.1; do
+          if ./scripts/build-deb.sh "$invalid"; then
+            echo "Unexpectedly accepted $invalid" >&2
+            exit 1
+          fi
+        done
+        ./scripts/build-deb.sh "$TAG"
+        source_version=$(dpkg-parsechangelog -S Version)
+        if dpkg --compare-versions "${TAG#v}" eq "$source_version"; then
+          # Even a release at the source version must test an upgrade.
+          ./scripts/build-deb.sh v0.0.0
+        else
+          ./scripts/build-deb.sh
+        fi
+        test -f "dist/ht2usrp_${TAG#v}_$ARCH.deb"
+        git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code -- Cargo.toml Cargo.lock debian/changelog
+    - name: Test fresh installs, unconfigured startup, upgrades, removal and purge
+      shell: bash
+      run: |
+        mapfile -t packages < <(printf '%s\n' dist/ht2usrp_*.deb | sort -V)
+        test "${#packages[@]}" = 2
+        ./tests/deb-lifecycle.sh "${packages[0]}" "${packages[1]}"

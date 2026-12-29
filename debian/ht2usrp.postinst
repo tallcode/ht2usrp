@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+if [ "$1" = configure ]; then
+    # --no-start suppresses debhelper's usual reload-and-start fragment.
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload || true
+    fi
+    if [ -z "${2:-}" ]; then
+        echo "ht2usrp installed. Configure with sudo ht2usrp setup, then run ht2usrp --check."
+        echo "To start at boot and run now: sudo systemctl enable --now ht2usrp"
+    else
+        echo "ht2usrp updated. Restart a running bridge during a maintenance window with sudo systemctl try-restart ht2usrp."
+    fi
+fi

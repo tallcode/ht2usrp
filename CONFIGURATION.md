@@ -2,12 +2,25 @@
 
 [返回安装与运行指南](README.md) · [协议与实机验收](PROTOCOL.md)
 
-默认文件为 `/etc/ht2usrp.toml`。可用 `sudo ht2usrp setup` 创建，也可从下列样例开始。所有样例都禁用发射。请替换示例 MAC，并检查同机 ASL3 节点的 `duplex` 和端口。
+服务默认读取 `/etc/ht2usrp/config.toml`。首次安装 Debian 包时，这个文件只含帮助注释。用 `sudo ht2usrp setup` 生成配置，或参考 `/usr/share/doc/ht2usrp/examples/` 下的四份样例并用 `sudoedit /etc/ht2usrp/config.toml` 填写本机参数。向导和样例均默认禁发。请替换示例 MAC，并检查同机 ASL3 节点的 `duplex` 和端口。
 
 | 部署 | VR-N7500 | VR-N7600 | TOML 结构 |
 | --- | --- | --- | --- |
-| 一台收发互斥 | [simplex.toml](simplex.toml) | [vr-n7600.toml](vr-n7600.toml) | `mode = "simplex"`，只写 `[rx]` |
-| 两台独立收发 | [duplex.toml](duplex.toml) | [vr-n7600-duplex.toml](vr-n7600-duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
+| 一台收发互斥 | [simplex.toml](config/examples/simplex.toml) | [vr-n7600.toml](config/examples/vr-n7600.toml) | `mode = "simplex"`，只写 `[rx]` |
+| 两台独立收发 | [duplex.toml](config/examples/duplex.toml) | [vr-n7600-duplex.toml](config/examples/vr-n7600-duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
+
+## 未配置与配置错误
+
+以下规则适用于桥接、`--check`、`--probe` 和 `bluetooth status` 读取配置时。空文件、纯空白和仅含注释的文件都视为未配置。`[rx]` 等空表会触发参数校验。
+
+| 情况 | 程序行为 |
+| --- | --- |
+| 直接运行或通过 systemd 启动，默认文件缺失或配置为空 | 提示运行 `sudo ht2usrp setup`，退出码为 0。不会建立蓝牙连接、绑定 USRP 或反复启动 |
+| `--check`、`--probe` 或 `bluetooth status` 遇到默认文件缺失或配置为空 | 提示配置，退出码为 78。离线检查只有在运行配置完整有效时才成功 |
+| 用 `-c` 显式指定不存在的文件 | 报告路径错误，退出码为 2 |
+| 配置不可读、编码错误、TOML 语法错误或参数不合法 | 报告错误，退出码为 78。systemd 不会自动重试，请修正并重新校验 |
+
+首次安装后服务处于停止状态。完成配置并通过 `ht2usrp --check` 后，用 `sudo systemctl start ht2usrp` 启动。需要开机自启时另行执行 `sudo systemctl enable ht2usrp`。安装、升级和卸载详见 [README](README.md#在-asl3-主机安装)。
 
 ## 顶层参数
 
@@ -41,7 +54,7 @@
 | --- | --- | --- |
 | `address` | 必填 | 远端电台的蓝牙 MAC，六组十六进制数，以冒号分隔。用 `ht2usrp bluetooth devices` 核对 |
 | `adapter` | `""` | 本机控制器 MAC，用 `ht2usrp bluetooth adapters` 核对。配置中不能填 `hci0`。多个控制器且留空时，常驻服务和只读探测均要求唯一匹配已配对的控制器。日常使用推荐明确填写 MAC |
-| `model` | 可省略 | `"vr-n7500"` 或 `"vr-n7600"`。未填时只查 `GET_DEV_INFO` 的产品号，无法确认则沿用旧版参数 |
+| `model` | 可省略 | `"vr-n7500"` 或 `"vr-n7600"`。未填时只查 `GET_DEV_INFO` 的产品号，无法确认则使用 bitpool 18、预缓存 0 ms |
 | `control_channel` | `0` | GAIA 控制通道，0 为 SDP 自动发现，手动指定 1–30 |
 | `audio_channel` | `0` | BS AOC 音频通道，范围同上。手动指定的两个通道必须不同 |
 | `tx_bitpool` | 由型号决定 | SBC 发射位池，只能取 18 或 40 |
@@ -113,13 +126,15 @@ model = "vr-n7600"
 
 ## 配置保存与日志
 
-`setup` 确认保存后使用同目录的隐藏锁文件协调多个向导。保存前和备份后都会核对原内容，目标变化时停止替换。锁文件由系统在描述符关闭时解锁，文件本身保留。新配置以 0644 保存，旧配置信息仅保存在本机备份中。请避开其他编辑器正在写入的时间。
+`setup` 遇到文件缺失、零字节、纯空白或随包提供的原始注释模板时，按首次配置处理，跳过覆盖确认和备份。**自行填写的注释仍会备份。** 替换用户配置前，向导会提示确认并在同一目录生成 `ht2usrp-*.toml.bak`。新文件保留已有的有效 `[model_map]`，其余设置重新生成并禁发。
+
+向导以 0644 权限保存运行配置，使用同目录的隐藏锁文件（默认 `.config.toml.lock`）协调多个向导。保存前和备份后都会核对原内容，目标变化时停止替换。向导退出时自动释放锁，锁文件保留。请勿手动删除锁文件，或在向导运行期间同时编辑配置。
 
 `HT2USRP_LOG` 是环境变量，不属于 TOML 参数。默认 `info`，临时排查控制请求可选 `debug`，逐帧追踪可选 `trace`。桥接运行时每分钟的 `USRP downlink` 汇总序号进度、拒包与重启计数。服务常规使用建议保留 `info`，以便观察设备身份、重连及退发结果。日志级别只作用于本程序，配对输入不会写入协议调试日志。
 
 ## 修改后如何验证
 
-1. 用 `ht2usrp -c /etc/ht2usrp.toml --check` 检查语法和生效的发射参数。该命令不访问硬件。
+1. 用 `ht2usrp -c /etc/ht2usrp/config.toml --check` 检查语法和生效的发射参数。该命令不访问硬件。
 2. 在维护窗口停止正在运行的服务，再用 `ht2usrp --probe 60` 检查信道、静噪和实际收音。若控制器关闭，先检查 `ht2usrp bluetooth adapters`。只读探测不会开启控制器。
-3. 确认目标配置后执行 `sudo systemctl restart ht2usrp`。程序启动时读取配置，蓝牙重连不会重新加载文件。服务固定使用 `/etc/ht2usrp.toml`，临时传给命令行的 `-c` 只对当次调用生效。
+3. 确认目标配置后执行 `sudo systemctl restart ht2usrp`。程序启动时读取配置，蓝牙重连不会重新加载文件。服务固定使用 `/etc/ht2usrp/config.toml`，临时传给命令行的 `-c` 只对当次调用生效。
 4. 用 `sudo journalctl -u ht2usrp -n 80 --no-pager` 核对 `Bridge ready` 中的角色、MAC、发射权限、bitpool 和预缓存。如果要恢复向导备份，先检查备份中的发射开关，按向导打印的路径还原，并确保服务的动态用户能读取配置。

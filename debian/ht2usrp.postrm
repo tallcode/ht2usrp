@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# The wizard owns the lock only. Keep all administrator-created backups.
+if [ "$1" = purge ]; then
+    rm -f /etc/ht2usrp/.config.toml.lock
+    rmdir /etc/ht2usrp 2>/dev/null || true
+fi

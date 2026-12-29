@@ -8,16 +8,75 @@ fn cli() -> Command {
 #[test]
 fn documented_configurations_are_receive_only() {
     for path in [
-        "simplex.toml",
-        "duplex.toml",
-        "vr-n7600.toml",
-        "vr-n7600-duplex.toml",
+        "config/examples/simplex.toml",
+        "config/examples/duplex.toml",
+        "config/examples/vr-n7600.toml",
+        "config/examples/vr-n7600-duplex.toml",
     ] {
         let check = cli().args(["--check", "-c", path]).output().unwrap();
         let message = String::from_utf8_lossy(&check.stderr);
         assert!(check.status.success(), "{path} {message}");
         assert!(message.contains("TX enabled=false"), "{message}");
     }
+}
+
+#[test]
+fn version_and_default_path_are_visible_without_configuration() {
+    let version = cli().arg("--version").output().unwrap();
+    assert!(version.status.success());
+    let expected = option_env!("HT2USRP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout).trim(),
+        format!("ht2usrp {expected}")
+    );
+    let help = cli().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("/etc/ht2usrp/config.toml"));
+}
+
+#[test]
+fn empty_station_stops_cleanly_but_diagnostics_require_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    for text in [
+        "",
+        " \r\n\t",
+        "# notes only\n",
+        include_str!("../config/config.toml"),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        for (args, expected) in [
+            (&[][..], 0),
+            (&["--check"][..], 78),
+            (&["--probe", "1"][..], 78),
+            (&["bluetooth", "status"][..], 78),
+        ] {
+            let output = cli().arg("-c").arg(&path).args(args).output().unwrap();
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(expected), "{args:?} {message}");
+            assert!(message.contains("sudo ht2usrp setup"), "{message}");
+            assert!(!message.contains("Configuration OK"));
+        }
+    }
+}
+
+#[test]
+fn explicit_missing_and_invalid_files_are_not_a_clean_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let status = || cli().arg("-c").arg(&path).output().unwrap().status.code();
+    assert_eq!(status(), Some(2));
+    for text in [
+        "[rx]",
+        "tx_enabled = true",
+        "invalid =",
+        "# note\n[model_map]",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(status(), Some(78), "{text}");
+    }
+    let unreadable = cli().arg("-c").arg(dir.path()).output().unwrap();
+    assert_eq!(unreadable.status.code(), Some(78));
 }
 
 #[test]

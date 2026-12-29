@@ -158,7 +158,7 @@ async fn fragmented_and_interleaved_control() -> Result<()> {
 async fn tx_requires_an_unambiguous_channel() -> Result<()> {
     let (socket, peer) = Stream::pair();
     let mut c = ControlSession::new("TX", false, socket);
-    let mut cfg = StationConfig::parse(include_str!("../../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.expected_tx_hz = 145_000_000;
     let mut mem = vec![0; 16];
@@ -189,7 +189,7 @@ async fn buffered_idle_event_cannot_confirm_unkey() -> Result<()> {
     let t = Instant::now() - Duration::from_millis(40);
     c.guards.on_poll_reply(&[0x80, 0x41], t)?;
     let live = LiveRadioState::new(c.guards.report.unwrap());
-    let mut cfg = StationConfig::parse(include_str!("../../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 0;
     let mut tx = Transmitter::new(&cfg, t);

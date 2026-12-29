@@ -9,9 +9,9 @@ fn ms(n: u64) -> Duration {
 }
 fn cfg(duplex: bool) -> StationConfig {
     let mut s = StationConfig::parse(if duplex {
-        include_str!("../../../duplex.toml")
+        include_str!("../../../config/examples/duplex.toml")
     } else {
-        include_str!("../../../simplex.toml")
+        include_str!("../../../config/examples/simplex.toml")
     })
     .unwrap();
     s.tx_enabled = true;

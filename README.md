@@ -4,18 +4,16 @@ ht2usrp 用 Rust 将威诺 VR-N7500 / VR-N7600 的经典蓝牙音频和收发状
 
 **四个样例默认禁发。两款电台均待本项目实机联调。** 已对照六个开源项目和公开的 VR-N7600 样机记录，固件兼容性、亚音判定、射频隔离、双路蓝牙持续吞吐和延时仍需在目标设备验证。见 [协议依据与验收清单](PROTOCOL.md)。
 
-**0.3.5 加强了松键和重连保护。** 同一进程内重连蓝牙时保留已确认的 USRP 序号，清空历史音频。ASL 重启丢失 0 号包后，可通过多个节拍的连续新语音恢复。单工遇忙、重连保护期和上一段尚未退发时，拒绝的语音不会在条件恢复后从中途补发。[序号与重启处理](PROTOCOL.md#usrp-序号与-asl-重启)
+**松键和重连保护**　同一进程内重连蓝牙时保留已确认的 USRP 序号，清空历史音频。ASL 重启丢失 0 号包后，可通过多个节拍的连续新语音恢复。单工遇忙、重连保护期和上一段尚未退发时，拒绝的语音不会在条件恢复后从中途补发。[序号与重启处理](PROTOCOL.md#usrp-序号与-asl-重启)
 
 **机型识别只使用 `GET_DEV_INFO` 的产品号。** 内置表仅收录完整产品号 `0x0001` 的 VR-N7500。VR-N7600 的产品号待实机确认，请在向导提示时手选 `2`，或在对应电台的配置里写 `model = "vr-n7600"`。用 `ht2usrp --probe 60` 获取 `model_key`，确认后可在 `[model_map]` 表里添加映射，重启服务生效。蓝牙名称仅显示，改名不影响选择。[映射表配置](CONFIGURATION.md#机型识别与手动覆盖) · [识别依据](PROTOCOL.md#vr-n7600-的兼容性边界)
 
-**升级提示**　可以沿用现有 TOML 和配对。0.3.2 及更早版本不识别 `[model_map]`，回退时须恢复旧配置或先移除这张表。请同时更新程序和 [systemd 单元](ht2usrp.service)。0.3.3 修复了交错状态通知、单工忙信道保护和蓝牙写阻塞期间的发射问题。自 0.3.2 起，若固件只提供信道低四位且无法确定容量，向导和服务将拒绝连接。可先用 `--probe` 观察返回的状态，再按[故障排查](#5-发射验证与故障处理)处理。
-
 ## 快速开始
 
-1. 选择[Linux x64 或树莓派预编译包](#使用预编译包)或[源码构建](#从源码构建)。已有节点请先看[升级步骤](#安装位置与升级)。
-2. 断开手机和 HTCommander，选择固定 FM 存储信道，关闭扫描、双守候和音频中继。执行 `sudo ht2usrp setup`，核对电台 MAC，完成配对和连接测试后保存。
+1. 从 [GitHub Releases](https://github.com/tallcode/ht2usrp/releases) 下载对应架构的 `.deb` 和 `SHA256SUMS`，按[安装步骤](#安装-deb-包)校验并安装。已有节点请看[升级与卸载](#升级与卸载)。
+2. 断开手机和 HTCommander，选择固定 FM 存储信道，关闭扫描、双守候和音频中继。确认系统蓝牙服务已启动，执行 `sudo ht2usrp setup`，核对电台 MAC，完成配对和连接测试后保存。
 3. 保持 `tx_enabled = false`，执行 `ht2usrp --check` 和 `ht2usrp --probe 60`，用实际收音核对频率、静噪和音频。
-4. [接入 ASL3](#3-接入已有-asl3-节点) 后运行 `sudo systemctl enable --now ht2usrp`。先确认日志出现 `Bridge ready`，再核对有效收音期间的 `RX COS` 和 ASL3 包计数。
+4. [接入 ASL3](#3-接入已有-asl3-节点) 后用 `sudo systemctl start ht2usrp` 试运行。确认日志出现 `Bridge ready`，再核对有效收音期间的 `RX COS` 和 ASL3 包计数。需要开机自启时，单独执行 `sudo systemctl enable ht2usrp`。
 
 [配置参数与双适配器示例](CONFIGURATION.md) · [蓝牙命令](#独立蓝牙管理命令) · [断电恢复验收](#断电恢复验收) · [故障排查](#5-发射验证与故障处理) · [开发与测试](#开发与测试)
 
@@ -23,10 +21,10 @@ ht2usrp 用 Rust 将威诺 VR-N7500 / VR-N7600 的经典蓝牙音频和收发状
 
 | 电台组合 | 配置样例 | ASL3 节点 | 流向 |
 | --- | --- | --- | --- |
-| 一台 VR-N7500 | [simplex.toml](simplex.toml) | `duplex = 1` | 同一 MAC 收发互斥。收信期间拒绝当前整段发射请求 |
-| 两台 VR-N7500 | [duplex.toml](duplex.toml) | `duplex = 2` | RX MAC 上行送 ASL，ASL 混音及本地转发后下行送 TX MAC。允许同时收发 |
-| 一台 VR-N7600 | [vr-n7600.toml](vr-n7600.toml) | `duplex = 1` | 一台收发互斥，选用 N7600 发射参数 |
-| 两台 VR-N7600 | [vr-n7600-duplex.toml](vr-n7600-duplex.toml) | `duplex = 2` | RX 只收，TX 只发，支持更换一端机型 |
+| 一台 VR-N7500 | [simplex.toml](config/examples/simplex.toml) | `duplex = 1` | 同一 MAC 收发互斥。收信期间拒绝当前整段发射请求 |
+| 两台 VR-N7500 | [duplex.toml](config/examples/duplex.toml) | `duplex = 2` | RX MAC 上行送 ASL，ASL 混音及本地转发后下行送 TX MAC。允许同时收发 |
+| 一台 VR-N7600 | [vr-n7600.toml](config/examples/vr-n7600.toml) | `duplex = 1` | 一台收发互斥，选用 N7600 发射参数 |
+| 两台 VR-N7600 | [vr-n7600-duplex.toml](config/examples/vr-n7600-duplex.toml) | `duplex = 2` | RX 只收，TX 只发，支持更换一端机型 |
 
 ```text
 接收机 ── BS AOC / SBC ──▶ ht2usrp ── 8 kHz PCM + COS ──▶ chan_usrp ──▶ app_rpt
@@ -37,88 +35,70 @@ ht2usrp 用 Rust 将威诺 VR-N7500 / VR-N7600 的经典蓝牙音频和收发状
 
 ## 在 ASL3 主机安装
 
-应用、SBC 编解码、重采样、GAIA、SDP 和 USRP 均用 Rust 实现。程序直接使用 Linux 蓝牙套接字与 BlueZ 的 D-Bus 接口。运行时需要带 Classic Bluetooth、L2CAP 和 RFCOMM 支持的 Linux、系统蓝牙服务与正常配对的设备。无需 Python、FFmpeg、`libsbc`、`sdptool` 或声卡。预编译包使用系统 glibc 和 libgcc。编译时需要 Rust 1.87 或更高版本、Cargo 和系统链接器。首次构建需联网下载 Cargo.lock 锁定的依赖，或预先准备相应的 Cargo 缓存。
+ht2usrp 用 Rust 实现 SBC 编解码、重采样、GAIA、SDP 和 USRP，直接使用 Linux 蓝牙套接字和 BlueZ 的 D-Bus 接口。主机需要支持经典蓝牙、L2CAP 和 RFCOMM。预编译包使用系统 glibc 和 libgcc，运行时无需 Rust、Python、FFmpeg、`libsbc`、`sdptool` 或声卡。
 
-### 使用预编译包
+### 安装 deb 包
 
-在 [Actions → Release Linux packages](https://github.com/tallcode/ht2usrp/actions/workflows/release.yml) 打开对应版本标签的成功运行，从 **Artifacts** 下载与主机架构对应的 ZIP。每个 ZIP 包含安装包和同名的 `.sha256` 校验文件。使用预编译包无需在本机安装 Rust。
+发布包在 Debian 12（Bookworm）环境构建。先在目标主机上运行 `dpkg --print-architecture`。按输出结果从[同一次发布](https://github.com/tallcode/ht2usrp/releases)下载一个安装包和 `SHA256SUMS` 到空目录。
 
-两个包都在 Debian 12（Bookworm）环境构建。先在目标主机上运行 `dpkg --print-architecture` 选择安装包。
+| 系统架构 | 适用主机 | 安装包 |
+| --- | --- | --- |
+| `amd64` | Intel / AMD 64 位 Linux | `ht2usrp_X.Y.Z_amd64.deb` |
+| `arm64` | 运行 64 位系统的树莓派 | `ht2usrp_X.Y.Z_arm64.deb` |
 
-| 系统架构 | 适用主机 | Actions 下载项 | ZIP 内的安装包 |
-| --- | --- | --- | --- |
-| `amd64` | Intel / AMD 64 位 Linux | `ht2usrp-linux-x64` | `ht2usrp-linux-x64.tar.gz` |
-| `arm64` | 运行 64 位系统的树莓派 | `ht2usrp-linux-arm64` | `ht2usrp-linux-arm64.tar.gz` |
-
-32 位树莓派系统（`armhf`）请按下节从源码编译。首次安装时，在目标主机的 ZIP 下载目录中执行以下命令。升级已有节点请先看[升级步骤](#安装位置与升级)。
+`armhf` 是 32 位系统，不能安装 `arm64` 包。以下命令在下载目录执行。将示例中的 `1.2.3` 换成发布版本，省略标签开头的 `v`。校验清单包含两个架构，使用 [`--ignore-missing`](https://manpages.debian.org/bookworm/coreutils/sha256sum.1.en.html) 只核对已下载的包。确认所选文件显示 `OK` 后再安装。
 
 ```sh
-(
-set -e
-sudo apt update
-sudo apt install bluez make unzip
-case "$(dpkg --print-architecture)" in
-  amd64) package=ht2usrp-linux-x64 ;;
-  arm64) package=ht2usrp-linux-arm64 ;;
-  *) echo "请从源码构建" >&2; exit 1 ;;
-esac
-unzip "$package.zip" -d "$package"
-cd "$package"
-sha256sum -c "$package.tar.gz.sha256"
-tar -xzf "$package.tar.gz"
-./ht2usrp --version
-sudo systemctl enable --now bluetooth
-sudo make install BINARY=./ht2usrp
-sudo systemctl daemon-reload
-)
+version=1.2.3
+package="ht2usrp_${version}_$(dpkg --print-architecture).deb"
+sha256sum --check --ignore-missing SHA256SUMS &&
+  sudo apt update &&
+  sudo apt install "./$package" &&
+  ht2usrp --version
 ```
 
-### 从源码构建
+**首次安装会注册 `ht2usrp.service`，不会启动该服务或启用开机自启。** APT 会安装所需的 BlueZ 等依赖。软件包不会配对电台或改动 ASL3。运行 `sudo ht2usrp setup` 开始配置。
 
-已有源码目录可直接构建。要传到树莓派，可在开发机运行 `make dist` 生成源码包 `dist/ht2usrp.tar.gz`。在目标主机的空目录中解包，避免把开发机的可执行文件带到不同架构的主机上。
+| 已安装的文件 | 用途 |
+| --- | --- |
+| `/usr/bin/ht2usrp` | 命令行工具与桥接服务共用的程序 |
+| `/etc/ht2usrp/config.toml` | 运行配置，初始模板仅有注释 |
+| `/usr/share/doc/ht2usrp/examples/` | 单工、双工和 VR-N7600 示例，全部禁发 |
+| `/usr/share/doc/ht2usrp/` | README、配置参考、协议与实机验收说明、许可证 |
+
+**未配置时启动会怎样？** 默认配置缺失、为空或只有注释时，桥接程序提示执行 `sudo ht2usrp setup`，在访问蓝牙或打开 USRP 前返回 0。服务保持停止，可用 `sudo journalctl -u ht2usrp -n 20 --no-pager` 查看提示。此时 `--check`、`--probe` 会返回非零状态，便于脚本识别。配置保存后仍需手动启动。详见[退出码和处理方法](CONFIGURATION.md#未配置与配置错误)。
+
+### 升级与卸载
+
+**升级**　先备份当前配置。
 
 ```sh
-mkdir -p ht2usrp
-tar -xzf ht2usrp.tar.gz -C ht2usrp
-cd ht2usrp
+sudo cp -p /etc/ht2usrp/config.toml "/etc/ht2usrp/config.toml.$(date +%Y%m%d-%H%M%S).bak"
 ```
 
-在目标主机的项目目录执行以下命令。如果系统提供的 `rustc` 版本低于 1.87，先用 [rustup](https://rustup.rs/) 安装较新的稳定版工具链。编译和测试使用普通用户身份。
+下载新版本的安装包和校验清单，按[安装步骤](#安装-deb-包)校验并安装新包。`/etc/ht2usrp/config.toml` 由 dpkg 作为配置文件管理。如果升级时提示选择配置文件版本，请保留本机版本。升级脚本保留开机自启选择，不会主动重启服务。`ht2usrp --version` 显示磁盘上新程序的版本。
+
+升级完成后，先运行 `ht2usrp --check` 核对 MAC、发射权限和参数。确认空闲且电台已退发，再在维护窗口切换运行版本。[`try-restart`](https://manpages.debian.org/bookworm/systemd/systemctl.1.en.html) 只重启正在运行的服务，原先停止的服务仍保持停止。
 
 ```sh
-sudo apt update
-sudo apt install bluez build-essential cargo rustc
-rustc --version
-make build
-make test
-sudo systemctl enable --now bluetooth
-sudo make install
-sudo systemctl daemon-reload
+sudo systemctl try-restart ht2usrp
+sudo journalctl -u ht2usrp -n 30 --no-pager
 ```
 
-### 安装位置与升级
+**卸载**　确认电台已退发并执行 `sudo systemctl stop ht2usrp`。以下两种操作都保留 BlueZ 配对。
 
-安装后 systemd 直接运行 `/usr/local/bin/ht2usrp`。文档和样例在 `/usr/local/share/doc/ht2usrp`，服务文件在 `/etc/systemd/system/ht2usrp.service`。安装不会创建或覆盖运行配置，不会改动 ASL3 或自动启动发射。
+| 目的 | 命令 |
+| --- | --- |
+| 移除程序和服务，保留运行配置 | `sudo apt remove ht2usrp` |
+| 同时清除软件包管理的配置 | `sudo apt purge ht2usrp` |
 
-**升级已有节点时，在维护窗口先停止旧服务。** 以下命令从已解压的对应架构安装包目录执行。源码用户先用普通用户运行 `make build`，安装时改用 `sudo make install`。保留旧安装包以便回退。若定制过 systemd 单元，请先备份，安装会同时替换程序和单元文件。
-
-```sh
-sudo systemctl stop ht2usrp
-sudo cp -p /etc/ht2usrp.toml "/etc/ht2usrp.toml.$(date +%Y%m%d-%H%M%S).bak"
-sudo make install BINARY=./ht2usrp
-sudo systemctl daemon-reload
-sudo systemctl enable --now bluetooth
-ht2usrp --version
-ht2usrp --check
-```
-
-确认 `TX enabled`、电台 MAC 和参数符合预期。已有配对可复用，通常无需重跑向导。适配器已开启时可执行 `ht2usrp --probe 60`。确认后用 `sudo systemctl enable --now ht2usrp` 恢复服务。回退时在旧安装包目录中重复停服、安装和重载流程，复核旧版能否解析现有配置。
+执行 `purge` 前请将要保留的配置备份到 `/etc/ht2usrp/` 之外。`purge` 还会清除向导锁文件 `.config.toml.lock`，保留向导生成的配置备份。若目录仍有文件，请自行核对。
 
 ## 1. 运行蓝牙配置向导
 
-安装好上面的程序和服务后，可在树莓派控制台或 SSH 中完成配置。先断开手机 HT App 和 HTCommander。逐台确认固定 FM 存储信道、频率、亚音和静噪，关闭音频中继、扫描和双守候。双机 RX 建议在电台上禁发，TX 设置电台自身的限时保护（TOT）。
+安装后可在主机控制台或 SSH 中配置。先断开手机 HT App 和 HTCommander。逐台确认固定 FM 存储信道、频率、亚音和静噪，关闭音频中继、扫描和双守候。双机 RX 建议在电台上禁发，TX 设置电台自身的限时保护（TOT）。
 
-如旧服务正在运行，先在维护窗口执行 `sudo systemctl stop ht2usrp`。向导需要独占电台连接，运行期间不会自行停止或重启服务。
+如桥接服务正在运行，先在维护窗口执行 `sudo systemctl stop ht2usrp`。向导需要独占电台连接，运行期间不会自行停止或重启服务。
 
 ```sh
 sudo systemctl enable --now bluetooth
@@ -131,11 +111,11 @@ sudo ht2usrp setup
 4. 向导对每台电台自动发现 SDP 通道，读取 GAIA 设备信息、状态和设定，连接 BS AOC 音频。双机同时维持四条连接，全部连通后观察 5 秒。检查遵循正式桥接的启动条件，期间不打开 USRP、不发射。空闲时无需有语音。测试通过仅表示连接和状态检查通过，仍需用下一节的探测验证实际收音。
 5. 连接失败可修复后重试。连通后向导根据每台电台的 `GET_DEV_INFO` 独立判断型号。识别成功时跳过型号提问，未能识别时请按机身型号选择 `1`（VR-N7500）或 `2`（VR-N7600）。其他机型请退出。自动识别的电台会跟随 `[model_map]`，只有手选的电台才写入 `model`。核对机型和 MAC 并确认后才会保存。输入 `q` 可退出向导，已完成的配对、信任和适配器开启状态会保留。
 
-默认写入 `/etc/ht2usrp.toml`（权限 0644），**始终禁发**。已有文件会提示确认，替换前在同目录备份为 `ht2usrp-*.toml.bak` 并打印路径。向导保留原有的有效型号映射，其余配置按默认值重新生成，已有端口、COS、时序等自定义参数需要复核。保存时会在同目录保留隐藏锁文件（如 `.ht2usrp.toml.lock`）。程序退出即释放锁，无需删除锁文件。若另一向导正在保存或已改动原配置，本次保存会失败。手工编辑时也应避免同时运行向导。也可以先生成一个新文件对比。
+向导默认写入 `/etc/ht2usrp/config.toml`（权限 0644），生成的配置**始终禁发**。已有用户配置时，向导会提示确认，替换前在同目录备份为 `ht2usrp-*.toml.bak` 并打印路径。保留原有的有效型号映射，其余配置按默认值重新生成，已有端口、COS、时序等自定义参数需要复核。详见[配置保存与日志](CONFIGURATION.md#配置保存与日志)。如需先生成新文件对比，可改用以下命令。
 
 ```sh
-sudo ht2usrp setup -c /etc/ht2usrp-new.toml
-ht2usrp -c /etc/ht2usrp-new.toml --check
+sudo ht2usrp setup -c /etc/ht2usrp/new.toml
+ht2usrp -c /etc/ht2usrp/new.toml --check
 ```
 
 ### 独立蓝牙管理命令
@@ -151,7 +131,7 @@ ht2usrp bluetooth info AA:BB:CC:DD:EE:01
 ht2usrp bluetooth status
 ```
 
-`status` 只读查询配置中各角色的 BlueZ 连接属性，可在服务运行期间使用。GAIA 和音频通道是否都就绪以服务日志为准。扫描、配对和信任通过 Rust 直接调用 BlueZ 的 [Adapter1](https://bluez.readthedocs.io/en/latest/adapter-api/)、[Device1](https://bluez.readthedocs.io/en/latest/device-api/) 与 [Agent1](https://bluez.readthedocs.io/en/latest/agent-api/) 接口。配对代理只处理当前应用所选设备的请求，无需更换系统默认代理或调用外部命令。
+除 `status` 外，上述蓝牙管理命令均可在尚未配置电台时运行。`status` 只读查询配置中各角色的 BlueZ 连接属性，可在服务运行期间使用。GAIA 和音频通道是否都就绪以服务日志为准。扫描、配对和信任通过 Rust 直接调用 BlueZ 的 [Adapter1](https://bluez.readthedocs.io/en/latest/adapter-api/)、[Device1](https://bluez.readthedocs.io/en/latest/device-api/) 与 [Agent1](https://bluez.readthedocs.io/en/latest/agent-api/) 接口。配对代理只处理当前应用所选设备的请求，无需更换系统默认代理或调用外部命令。
 
 ### 修复失效的配对
 
@@ -200,11 +180,11 @@ address = "AA:BB:CC:DD:EE:01"
 
 如果使用 VR-N7600，请在它的 `address` 下面添加 `model = "vr-n7600"`，采用 bitpool 40 和预缓存 300 ms。未识别且未指定时沿用 bitpool 18 和预缓存 0 ms。双机改用 `mode = "duplex"` 并在 `[tx]` 填写另一台电台的 `address`。两台可以是不同型号。详见[自动识别与手动覆盖](CONFIGURATION.md#机型识别与手动覆盖)。
 
-**已经用向导生成配置时跳过复制样例。** 手动配置一台 VR-N7600 可用以下命令，双机换用 `vr-n7600-duplex.toml`。服务以动态用户运行，需能读到配置文件。
+**用过向导可直接检查配置。** 手动配置一台 VR-N7600 时，可查看下面的样例，把所需内容写入运行配置并替换 MAC。双机参考 `vr-n7600-duplex.toml`。服务以动态用户运行，需能读到配置文件。
 
 ```sh
-sudo cp -n /usr/local/share/doc/ht2usrp/vr-n7600.toml /etc/ht2usrp.toml
-sudoedit /etc/ht2usrp.toml
+cat /usr/share/doc/ht2usrp/examples/vr-n7600.toml
+sudoedit /etc/ht2usrp/config.toml
 ```
 
 向导和手动配置都可在服务停止时执行以下检查。自定义配置文件用 `-c 文件路径` 指定。
@@ -215,7 +195,7 @@ ht2usrp --probe 60
 ```
 
 - 将 `[rx].address` 和双机时的 `[tx].address` 改为对应电台 MAC。单机只保留 `[rx]`。顶层参数必须写在第一个 TOML 表之前。更换已安装的配置前先备份。
-- `--check` 离线检查配置语法和参数，并列出合并后的映射表。`output_model=auto` 时显示 `offline fallback`，表示未连机时的备用值。`--probe` 中的 `model_key` 是对应产品号的映射键，`detected_model` 是查表结果。手动指定时以 `configured_model` 为准，服务日志的 `Bridge ready` 显示实际发射参数。开发机可用 `cargo run --locked -- -c simplex.toml --check`，无需蓝牙设备和编解码库。
+- `--check` 离线检查配置语法和参数，并列出合并后的映射表。`output_model=auto` 时显示 `offline fallback`，表示未连机时的备用值。`--probe` 中的 `model_key` 是对应产品号的映射键，`detected_model` 是查表结果。手动指定时以 `configured_model` 为准，服务日志的 `Bridge ready` 显示实际发射参数。开发机可用 `cargo run --locked -- -c config/examples/simplex.toml --check`，无需蓝牙设备和编解码库。
 - `--probe 60` 连接控制和音频、读状态并订阅通知，连接完成后观察 60 秒再退出。时长可选 1–3600 秒。它不会打开 USRP 或发送发射音频，即使配置已允许发射。已运行服务时先执行 `sudo systemctl stop ht2usrp`，测试后按需恢复服务。
 - 对照日志里的 `memory`、`rx`、`tx`、`autoRelay=false`、`aoc`、`sq`、`rx` 状态位、`SBC header` 和 `AudioEnd`。频率单位为 Hz，亚音为协议原值。当前解码器要求 32 kHz 单声道 SBC。先测空闲、错误亚音、正确亚音的静载波和讲话，再确定 `cos`。探测模式不会写频或关闭电台已有的自主发射功能。
 
@@ -236,7 +216,7 @@ duplex = 2
 
 ```sh
 sudo systemctl restart asterisk
-sudo systemctl enable --now ht2usrp
+sudo systemctl start ht2usrp
 sudo asterisk -rx 'module show like chan_usrp'
 sudo asterisk -rx 'usrp show'
 sudo journalctl -fu ht2usrp
@@ -248,7 +228,14 @@ sudo journalctl -fu ht2usrp
 
 ### 主机和电台同时上电
 
-首次部署需要完成配对并保存可读的 `/etc/ht2usrp.toml`，启用 `bluetooth` 和 `ht2usrp` 两个服务。向导不会启用服务。升级到 0.3.5 时请一并安装新版二进制和 `ht2usrp.service`，执行 `sudo systemctl daemon-reload`，再在维护窗口启动新版。已有配对和配置可继续使用。
+完成配对并保存可读的 `/etc/ht2usrp/config.toml` 后，按需启用 `bluetooth` 和 `ht2usrp` 的开机自启。向导不会启动或启用桥接服务。
+
+| 目的 | 命令 |
+| --- | --- |
+| 现在启动，不改变开机设置 | `sudo systemctl start ht2usrp` |
+| 启用开机自启 | `sudo systemctl enable ht2usrp` |
+| 同时启用开机自启并立即启动 | `sudo systemctl enable --now ht2usrp` |
+| 关闭开机自启并立即停止 | `sudo systemctl disable --now ht2usrp` |
 
 请单独确认电台恢复供电后能自行开机、启用蓝牙、回到预期固定信道。主机无法通过蓝牙唤醒尚未开机的电台。[VR-N7600 说明书](https://fccid.io/m/42bcdd9242f0ceaeaef35209aff927f4c336e28d60a3dfa3043b47fb1b2b3121.pdf#page=19) 描述了长按 P0 开机的操作。是否支持断电来电自启需要按手头固件和供电方式实测。
 
@@ -269,7 +256,8 @@ sudo journalctl -fu ht2usrp
 | 暂时无法连接或蓝牙断开 | 等待 1、2、4、8、16、30 秒，之后每次 30 秒 |
 | 需要配对记录但尚未找到 | 前五次失败沿用普通退避，之后此类错误每 60 秒重试，留出开机加载密钥的时间 |
 | 发射频率不匹配、信道不明、扫描或双守候开启 | 拒绝启动或结束当前会话，每 30 秒重新核对电台 |
-| TOML 语法、字段或参数无效 | 进程返回 78，随包提供的 systemd 单元禁止因此循环重启。修正文件并通过 `--check` 后，执行 `sudo systemctl restart ht2usrp`。[systemd 的重启例外规则](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RestartPreventExitStatus=) |
+| 默认配置缺失、为空或只有注释 | 提示运行 `sudo ht2usrp setup` 后正常退出，`Restart=on-failure` 不会重启它 |
+| 配置不可读或 TOML 语法、字段或参数无效 | 进程返回 78，随包提供的 systemd 单元禁止因此循环重启。修正文件并通过 `--check` 后，执行 `sudo systemctl restart ht2usrp`。[systemd 的重启例外规则](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#RestartPreventExitStatus=) |
 
 ### 断电恢复验收
 
@@ -349,13 +337,14 @@ sudo journalctl -u ht2usrp -n 80 --no-pager
 | 检查格式和警告 | `make lint` | 格式只读检查，Clippy 检查所有目标和特性，警告视为错误 |
 | 一次完成检查与测试 | `make check` | 依次运行 `make lint` 和 `make test` |
 | 查看内部模块文档 | `cargo doc --locked --no-deps --document-private-items` | 打开 `target/doc/ht2usrp/index.html` |
-| 打包源码 | `make dist` | 生成 `dist/ht2usrp.tar.gz` |
-| 打包 Linux x64 | `make dist-x64` | 生成 `dist/ht2usrp-linux-x64.tar.gz`，目标为 `x86_64-unknown-linux-gnu` |
-| 打包 Linux ARM64 | `make dist-arm64` | 生成 `dist/ht2usrp-linux-arm64.tar.gz`，需要 `aarch64-unknown-linux-gnu` 标准库及可用的目标链接器和系统库 |
+| 构建本机程序 | `make build` | 执行 `cargo build --release --locked`，源码版本固定为 `0.0.1` |
+| 构建本机架构的 Debian 包 | `make deb` | 调用 `scripts/build-deb.sh`，在 `dist/` 下生成本机对应的 `ht2usrp_0.0.1_amd64.deb` 或 `ht2usrp_0.0.1_arm64.deb` |
 
-构建、安装和两种架构的打包默认统一使用项目下的 `target/`，不受个人 `CARGO_TARGET_DIR` 设置影响。自定义目录时给两条命令传入相同的 Make 参数，例如 `make build TARGET_DIR=out` 和 `sudo make install TARGET_DIR=out`。安装预编译包仍可使用 `BINARY=./ht2usrp`。`DIST_DIR` 可以另行指定压缩包的输出位置。
+在 Debian 12 上打包时，先准备 `build-essential`、`debhelper`、`dpkg-dev` 和满足版本要求的 Rust 工具链。首次构建需要联网下载 `Cargo.lock` 指定的依赖或准备相应缓存。可用 `scripts/build-deb.sh v1.2.3` 验证特定版本的包，该命令只在本机生成安装包。
 
 ### 源码分工
+
+下表的 Rust 模块均位于 `src/` 下。仓库根目录的 `config/` 保存默认模板和配置示例，`debian/` 保存软件包元数据、安装规则和维护脚本。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -373,10 +362,12 @@ sudo journalctl -u ht2usrp -n 80 --no-pager
 
 | 工作流 | 触发条件 | 执行内容 |
 | --- | --- | --- |
-| [Rust tests](.github/workflows/ci.yml) | 仅推送到 `main` 分支 | 运行 Rust 单元、回环和 CLI 测试 |
-| [Release Linux packages](.github/workflows/release.yml) | 仅推送 `vX.Y.Z` 格式的版本标签 | 在原生 x64 和 ARM64 运行器上分别构建、试装、验证四份禁发配置并上传安装包及 SHA-256 校验文件 |
+| [ci.yml](https://github.com/tallcode/ht2usrp/blob/main/.github/workflows/ci.yml) | 仅推送到 `main` | 运行 Rust 单元、回环和 CLI 测试，在 `amd64`、`arm64` 隔离环境中检查 Debian 包的[安装、升级、卸载和空配置行为](PROTOCOL.md#软件包验收) |
+| [release.yml](https://github.com/tallcode/ht2usrp/blob/main/.github/workflows/release.yml) | 仅推送 `vX.Y.Z` 格式的标签 | 在 Debian 12 环境分别构建和验证 `amd64`、`arm64` 软件包。双架构均成功后自动上传两个 `.deb` 和 `SHA256SUMS` 到对应的 [GitHub Release](https://github.com/tallcode/ht2usrp/releases) |
 
-版本号的三段都必须是数字，支持多位数。例如 `v0.3.5` 和 `v1.10.12` 会触发打包，`v0.3`、`0.3.5` 和 `v0.3.5-rc.1` 不会触发。推送标签前，先确认目标提交已通过测试，且标签与 `Cargo.toml` 中的版本一致。构建产物保存在对应的 Actions 运行中。
+发布前请确认目标提交已通过 CI。**无需修改源码版本。** 标签的三段均为数字，例如推送 `v1.2.3` 会使发布包版本、文件名和 `ht2usrp --version` 中的版本号均为 `1.2.3`。`v1.2`、`1.2.3` 和 `v1.2.3-rc.1` 都不会触发发布。
+
+### 离线回归测试
 
 在 macOS 上运行 Clippy 只会检查当前平台启用的代码。修改 Linux 蓝牙套接字或 systemd 通知逻辑后，安装对应 Rust 目标，再检查 Linux 条件编译分支。
 
@@ -384,9 +375,7 @@ sudo journalctl -u ht2usrp -n 80 --no-pager
 cargo clippy --locked --all-targets --all-features --target aarch64-unknown-linux-gnu -- -D warnings
 ```
 
-### 离线回归测试
-
-在源码包内执行 `cargo test --locked` 或 `make test`。测试覆盖 SBC 参考向量、通道发现、短应答与信道高位、GAIA 校验、交错通知、跨静噪边界的音频、双机回环、USRP 旧包重放、ASL 重启归零、序号自然回绕、型号识别与手动覆盖、状态过期、短暂忙信道、写阻塞与短写、迟到松键、退发重试、断线恢复和意外异常。可用 `cargo test --locked bridge::` 集中检查收发状态，或用 `cargo test --locked radio::` 检查电台协议。向导测试使用进程内 D-Bus 模拟 BlueZ，覆盖配对确认、拒绝、复用、单工、双工、双适配器、重试和文件保护。可用 `cargo test --locked sequence_regression` 运行序号回归，用 `cargo test --locked duplex_reconnect` 检查跨连接的 SBC 音频和松键。仅使用本地套接字，测试环境须允许回环 UDP。无需真实电台、Asterisk 或外部编解码库。Linux 和 macOS 都可检查配置和运行离线测试，实际蓝牙连接仅支持 Linux。
+在源码目录执行 `cargo test --locked` 或 `make test`。测试覆盖 SBC 参考向量、通道发现、短应答与信道高位、GAIA 校验、交错通知、跨静噪边界的音频、双机回环、USRP 旧包重放、ASL 重启归零、序号自然回绕、型号识别与手动覆盖、状态过期、短暂忙信道、写阻塞与短写、迟到松键、退发重试、断线恢复和意外异常。可用 `cargo test --locked bridge::` 集中检查收发状态，或用 `cargo test --locked radio::` 检查电台协议。向导测试使用进程内 D-Bus 模拟 BlueZ，覆盖配对确认、拒绝、复用、单工、双工、双适配器、重试和文件保护。可用 `cargo test --locked sequence_regression` 运行序号回归，用 `cargo test --locked duplex_reconnect` 检查跨连接的 SBC 音频和松键。仅使用本地套接字，测试环境须允许回环 UDP。无需真实电台、Asterisk 或外部编解码库。Linux 和 macOS 都可检查配置和运行离线测试，实际蓝牙连接仅支持 Linux。
 
 源码中的 `src/sbc.rs` 实现 BS AOC 所需的 32 kHz 单声道 SBC 子集，接收支持 4/8 子带、4/8/12/16 块、响度和信噪比两种分配方式。开发阶段用 BlueZ libsbc 2.0 独立交叉校验。两端互相成功解码 20,288 帧，合成测试信号的 16 位 PCM 峰值差为 9 个量化单位。仓库包含由脉冲等测试信号生成的固定向量。离线验证不覆盖真实蓝牙链路、固件行为或射频调制质量。
 
@@ -394,4 +383,4 @@ cargo clippy --locked --all-targets --all-features --target aarch64-unknown-linu
 
 本项目采用 [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)，标识为 `LicenseRef-MITNC-1.0`。使用和分发条件详见 [LICENSE](LICENSE) 与 [上游 1.0 版原文](https://github.com/the-shop/mitnc/blob/main/versions/MITNC-1.0/LICENSE)。第三方依赖沿用各自的许可证。
 
-请保留四份示例配置的占位地址和默认禁发设置。本机配置建议存放在 `/etc/ht2usrp.toml`，或在仓库内使用 `*.local.toml`。提交前检查 `git status --short`，避免把设备地址、配对记录、日志和抓包加入仓库。
+请保留 `config/config.toml` 的空模板和四份示例配置的占位地址、默认禁发设置。本机配置建议存放在 `/etc/ht2usrp/config.toml`，或在仓库内使用 `*.local.toml`。提交前检查 `git status --short`，避免把设备地址、配对记录、日志和抓包加入仓库。

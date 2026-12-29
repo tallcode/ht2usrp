@@ -71,7 +71,7 @@ fn short_status_uses_channel_a_high_bits_and_detects_vfo() -> Result<()> {
 }
 #[test]
 fn frequency_flags_and_watch_mode_use_distinct_bytes() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.expected_tx_hz = 145_000_000;
     let mut raw = [0; 25];
@@ -119,7 +119,7 @@ fn short_status_memory_and_relay_guards() -> Result<()> {
 #[test]
 fn tx_frequency_mode_and_flags() -> Result<()> {
     let mut c = RadioGuards::new("test", false);
-    let mut cfg = StationConfig::parse(include_str!("../../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.expected_tx_hz = 145_000_000;
     assert!(c.validate_tx(&cfg).is_err());
@@ -213,9 +213,9 @@ fn only_explicit_polls_prove_unkey_and_new_tx_revokes_it() -> Result<()> {
 
 fn start_tx(duplex: bool, prebuffer: bool, at: Instant, initial: StatusReport) -> Transmitter {
     let mut cfg = StationConfig::parse(if duplex {
-        include_str!("../../../duplex.toml")
+        include_str!("../../../config/examples/duplex.toml")
     } else {
-        include_str!("../../../simplex.toml")
+        include_str!("../../../config/examples/simplex.toml")
     })
     .unwrap();
     cfg.tx_enabled = true;

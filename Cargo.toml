@@ -1,6 +1,6 @@
 [package]
 name = "ht2usrp"
-version = "0.3.5"
+version = "0.0.1"
 license-file = "LICENSE"
 repository = "https://github.com/tallcode/ht2usrp"
 edition = "2021"

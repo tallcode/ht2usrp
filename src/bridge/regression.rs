@@ -27,7 +27,7 @@ fn started(cfg: &StationConfig, t: Instant) -> Transmitter {
 fn udp_idle_replay_cannot_key_but_asl_restart_preserves_first_voice() -> Result<()> {
     let asl = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     asl.set_read_timeout(Some(Duration::from_secs(1)))?;
-    let mut cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     cfg.asl_port = asl.local_addr()?.port();
     cfg.listen_port = 0;
     cfg.tx_enabled = true;
@@ -109,7 +109,7 @@ fn udp_idle_replay_cannot_key_but_asl_restart_preserves_first_voice() -> Result<
 
 #[test]
 fn late_unkey_cannot_restore_expired_voice() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 500;
     cfg.watchdog_ms = 100;
@@ -128,7 +128,7 @@ fn late_unkey_cannot_restore_expired_voice() -> Result<()> {
 
 #[test]
 fn new_burst_during_tail_must_respect_busy_channel() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 0;
     let t = Instant::now();
@@ -152,7 +152,7 @@ fn new_burst_during_tail_must_respect_busy_channel() -> Result<()> {
 
 #[tokio::test]
 async fn rx_disconnect_must_not_skip_pending_unkey_retry() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 0;
     let t = Instant::now();
@@ -195,7 +195,7 @@ async fn rx_disconnect_must_not_skip_pending_unkey_retry() -> Result<()> {
 
 #[tokio::test]
 async fn rejected_audio_does_not_pollute_the_next_burst() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     let asl = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     cfg.asl_port = asl.local_addr()?.port();
     cfg.listen_port = 0; // test-only ephemeral port

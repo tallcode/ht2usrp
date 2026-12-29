@@ -1,0 +1,5 @@
+ht2usrp (0.0.1) unstable; urgency=medium
+
+  * Package the radio bridge, configuration wizard and systemd unit.
+
+ -- tallcode <1323833+tallcode@users.noreply.github.com>  Tue, 29 Dec 2026 00:00:00 +0000

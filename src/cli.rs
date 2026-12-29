@@ -13,14 +13,16 @@ use tokio::{
     sync::Mutex,
 };
 
+pub const DEFAULT_CONFIG: &str = "/etc/ht2usrp/config.toml";
+
 #[derive(Parser)]
 #[command(
-    version,
+    version = option_env!("HT2USRP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
     about = "VR-N7500 and VR-N7600 Bluetooth interface for ASL3 chan_usrp"
 )]
 pub struct Cli {
-    #[arg(short, long, global = true, default_value = "/etc/ht2usrp.toml")]
-    pub config: PathBuf,
+    #[arg(short, long, global = true, help = format!("Configuration file [default: {DEFAULT_CONFIG}]"))]
+    pub config: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Option<Command>,
     /// Validate TOML only, without hardware access

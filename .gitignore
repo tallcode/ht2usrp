@@ -5,11 +5,21 @@
 /ht2usrp
 /ht2usrp*.tar.gz
 /SHA256SUMS
+*.deb
+*.buildinfo
+*.changes
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/ht2usrp/
+/debian/*.substvars
+/debian/*.debhelper
 *.dSYM/
 *.profraw
 *.profdata
 
 # Local station settings, setup locks, atomic writes and backups
+/config.toml
 ht2usrp*.toml
 .ht2usrp*.toml
 *.local.toml

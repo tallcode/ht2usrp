@@ -1,5 +1,7 @@
 //! Commissioning configuration, protected replacement and same-directory backups.
-use super::{asl_port, bdaddr, lead_ms, listen_port, max_tx_seconds, watchdog_ms, Cos, Model};
+use super::{
+    asl_port, bdaddr, lead_ms, listen_port, max_tx_seconds, watchdog_ms, Cos, Model, StationConfig,
+};
 use crate::model::ModelMap;
 use anyhow::{ensure, Context, Result};
 use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
@@ -10,6 +12,27 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::Path,
 };
+
+const TEMPLATE: &[u8] = include_bytes!("../../config/config.toml");
+
+/// Empty TOML is an uncommissioned station. A partial table, a syntax error
+/// and invalid UTF-8 must still surface as configuration failures.
+pub fn parse_station(data: &[u8]) -> Result<Option<StationConfig>> {
+    let text = std::str::from_utf8(data).context("configuration must be UTF-8")?;
+    match StationConfig::parse(text) {
+        Ok(cfg) => Ok(Some(cfg)),
+        Err(_) if toml::from_str::<toml::Table>(text).is_ok_and(|table| table.is_empty()) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// User-written comments are worth backing up even though they can't start
+/// a bridge. Only an untouched package template or whitespace is disposable.
+pub fn needs_backup(data: &[u8]) -> bool {
+    data != TEMPLATE && !data.iter().all(u8::is_ascii_whitespace)
+}
 
 pub struct RadioSelection {
     pub adapter_mac: String,
@@ -159,7 +182,7 @@ pub fn save(path: &Path, text: &str, old: Option<&[u8]>) -> Result<()> {
         Ok(())
     };
     check_snapshot()?;
-    if let Some(bytes) = old {
+    if let Some(bytes) = old.filter(|bytes| needs_backup(bytes)) {
         let mut backup = tempfile::Builder::new()
             .prefix("ht2usrp-")
             .suffix(".toml.bak")
@@ -170,6 +193,8 @@ pub fn save(path: &Path, text: &str, old: Option<&[u8]>) -> Result<()> {
         eprintln!("原配置已备份至 {}", saved.display());
         // Editors outside the wizard may have changed the target during fsync.
         check_snapshot()?;
+    }
+    if old.is_some() {
         temp.persist(path)?;
     } else {
         temp.persist_noclobber(path)?;
@@ -186,7 +211,6 @@ mod tests {
 
     #[test]
     fn wizard_uses_parser_defaults() -> Result<()> {
-        use crate::config::StationConfig;
         let defaults = StationConfig::parse("mode='simplex'\n[rx]\naddress='AB:00:00:00:00:01'")?;
         let mut selection = RadioSelection {
             radio_mac: defaults.rx.address.clone(),
@@ -211,6 +235,26 @@ mod tests {
         assert!(!cfg.tx_enabled);
         assert_eq!(cfg.rx.model, selection.model);
         assert_eq!(cfg.rx.adapter, selection.adapter_mac);
+        Ok(())
+    }
+
+    #[test]
+    fn first_setup_protects_changes_and_backs_up_custom_comments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let comments: &[u8] = b"# Local station notes\n";
+        fs::write(&path, comments)?;
+        assert!(parse_station(comments)?.is_none());
+        assert!(needs_backup(comments));
+        assert!(save(&path, "changed", Some(TEMPLATE)).is_err());
+        assert_eq!(fs::read(&path)?, comments);
+        save(&path, "changed", Some(comments))?;
+        let backup = fs::read_dir(dir.path())?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "bak"))
+            .context("missing backup of custom comments")?;
+        assert_eq!(fs::read(backup.path())?, comments);
         Ok(())
     }
 
@@ -253,7 +297,7 @@ mod tests {
     fn review_concurrent_save_allows_one_writer_per_snapshot() {
         // Stress test. A serial scheduler may not expose the race in a single run.
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ht2usrp.toml");
+        let path = dir.path().join("config.toml");
         let old = vec![b'A'; 1024 * 1024];
         fs::write(&path, &old).unwrap();
         let gate = std::sync::Barrier::new(8);

@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/pkg-info.mk
+
+export HT2USRP_VERSION := $(DEB_VERSION)
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
+pkgdir := debian/ht2usrp
+docdir := $(pkgdir)/usr/share/doc/ht2usrp
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --locked --release
+
+override_dh_auto_test:
+	test "$$("$(CARGO_TARGET_DIR)/release/ht2usrp" --version)" = "ht2usrp $(DEB_VERSION)"
+
+override_dh_auto_install:
+	install -Dm755 "$(CARGO_TARGET_DIR)/release/ht2usrp" $(pkgdir)/usr/bin/ht2usrp
+	install -Dm644 config/config.toml $(pkgdir)/etc/ht2usrp/config.toml
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
+
+execute_after_dh_installdocs:
+	sed -i -e 's|](config/examples/|](examples/|g' -e 's|](LICENSE)|](copyright)|g' $(docdir)/*.md
+
+override_dh_compress:
+	dh_compress -X.toml -X.md
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym

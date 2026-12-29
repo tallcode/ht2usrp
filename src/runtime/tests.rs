@@ -17,7 +17,7 @@ fn live() -> LiveRadioState {
 }
 #[tokio::test]
 async fn probe_never_opens_usrp_or_transmits() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     cfg.tx_enabled = true;
     // An accidental USRP bind would fail here.
     let occupied = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -45,7 +45,7 @@ async fn probe_never_opens_usrp_or_transmits() -> Result<()> {
 }
 #[tokio::test(start_paused = true)]
 async fn setup_checks_both_reports_and_never_keys() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     let occupied = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     cfg.listen_port = occupied.local_addr()?.port();
     let (audio, peer) = Stream::pair();
@@ -101,7 +101,7 @@ async fn setup_rejects_invalid_audio_or_disconnect() -> Result<()> {
 #[tokio::test]
 async fn duplex_loopback_audio_and_unkey() -> Result<()> {
     use crate::audio::SILENCE;
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 0;
     let asl = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -184,7 +184,7 @@ fn reconnect_backoff_is_bounded_and_resets_after_stability() {
 
 #[tokio::test(start_paused = true)]
 async fn boot_delays_radio_timeout_flapping_and_recovery() -> Result<()> {
-    let cfg = StationConfig::parse(include_str!("../../vr-n7600-duplex.toml"))?;
+    let cfg = StationConfig::parse(include_str!("../../config/examples/vr-n7600-duplex.toml"))?;
     let attempts = Cell::new(0);
     let links = Cell::new(0);
     let start = tokio::time::Instant::now();
@@ -232,7 +232,7 @@ async fn boot_delays_radio_timeout_flapping_and_recovery() -> Result<()> {
 
 #[tokio::test(start_paused = true)]
 async fn shutdown_interrupts_bluez_and_retry_waits() -> Result<()> {
-    let cfg = StationConfig::parse(include_str!("../../simplex.toml"))?;
+    let cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
     for hang in [true, false] {
         let start = tokio::time::Instant::now();
         let mut stop = Box::pin(sleep(Duration::from_millis(50)));
@@ -258,7 +258,7 @@ async fn shutdown_interrupts_bluez_and_retry_waits() -> Result<()> {
 
 #[tokio::test]
 async fn panic_cleanup_and_reconnect_inhibit_old_burst() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     cfg.tx_enabled = true;
     let t = Instant::now();
     let report = live().report.get();
@@ -305,7 +305,7 @@ enum Fault {
 }
 
 async fn disrupt(fault: Fault) -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     cfg.tx_enabled = true;
     cfg.lead_ms = 0;
     let asl = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -406,7 +406,7 @@ async fn duplex_disconnect_releases_cos_and_attempts_unkey() -> Result<()> {
 
 #[tokio::test]
 async fn duplex_reconnect_rejects_old_voice_and_accepts_a_new_call() -> Result<()> {
-    let mut cfg = StationConfig::parse(include_str!("../../duplex.toml"))?;
+    let mut cfg = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
     cfg.tx_enabled = true;
     let asl = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     cfg.asl_port = asl.local_addr()?.port();
@@ -530,7 +530,7 @@ fn operator_faults_back_off_without_delaying_normal_cold_boot() {
 
 #[tokio::test(start_paused = true)]
 async fn unavailable_for_five_minutes_then_online() -> Result<()> {
-    let cfg = StationConfig::parse(include_str!("../../vr-n7600-duplex.toml"))?;
+    let cfg = StationConfig::parse(include_str!("../../config/examples/vr-n7600-duplex.toml"))?;
     let start = tokio::time::Instant::now();
     let mut stop = std::future::pending();
     let attempts = Cell::new(0);

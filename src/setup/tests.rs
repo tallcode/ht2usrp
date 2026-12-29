@@ -440,6 +440,27 @@ async fn pairing_denied_leaves_device_untrusted() -> Result<()> {
 }
 
 #[tokio::test]
+async fn untouched_package_template_is_a_first_setup() -> Result<()> {
+    for initial in ["", " \t\n", include_str!("../../config/config.toml")] {
+        let (_service, bus) = fake().await?;
+        let all = bluez::inventory(&bus).await?;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        fs::write(&path, initial)?;
+        // Start with the mode, without an initial overwrite confirmation.
+        let answers = Input::new(&b"1\n1\n\n1\ny\ny\n2\ny\nNEXT\n"[..]);
+        wizard(&bus, &all, &answers, &path, Duration::ZERO, success).await?;
+        assert_eq!(answers.line("remaining").await?, "NEXT");
+        let cfg = StationConfig::parse(&fs::read_to_string(&path)?)?;
+        assert!(!cfg.tx_enabled && cfg.tx.is_none());
+        for entry in fs::read_dir(dir.path())? {
+            assert_ne!(entry?.path().extension(), Some(std::ffi::OsStr::new("bak")));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn simplex_failure_decline_retry_and_backup() -> Result<()> {
     let (_service, bus) = fake().await?;
     let all = bluez::inventory(&bus).await?;
@@ -479,12 +500,12 @@ fn command_paths_and_scan_bounds() -> Result<()> {
         ["ht2usrp", "setup", "-c", "node.toml"],
     ] {
         let args = crate::cli::Cli::try_parse_from(args)?;
-        assert_eq!(args.config, Path::new("node.toml"));
+        assert_eq!(args.config.as_deref(), Some(Path::new("node.toml")));
         assert!(matches!(args.command, Some(Command::Setup)));
     }
     let args =
         crate::cli::Cli::try_parse_from(["ht2usrp", "bluetooth", "status", "-c", "node.toml"])?;
-    assert_eq!(args.config, Path::new("node.toml"));
+    assert_eq!(args.config.as_deref(), Some(Path::new("node.toml")));
     assert!(matches!(
         args.command,
         Some(Command::Bluetooth(Bluetooth::Status))
@@ -554,7 +575,7 @@ async fn independent_management_uses_selected_adapter() -> Result<()> {
             repair: false,
         },
     ] {
-        manage(&bus, &all, cmd, &answers, &path).await?;
+        manage(&bus, &all, cmd, &answers, None).await?;
     }
     assert!(!path.exists());
     let all = bluez::inventory(&bus).await?;
@@ -571,6 +592,7 @@ async fn independent_management_uses_selected_adapter() -> Result<()> {
         &ModelMap::default(),
     )?;
     fs::write(&path, &text)?;
+    let station = StationConfig::parse(&text)?;
     for cmd in [
         Bluetooth::Info {
             address: TX.into(),
@@ -579,7 +601,7 @@ async fn independent_management_uses_selected_adapter() -> Result<()> {
         Bluetooth::Devices { adapter: None },
         Bluetooth::Status,
     ] {
-        manage(&bus, &all, cmd, &answers, &path).await?;
+        manage(&bus, &all, cmd, &answers, Some(&station)).await?;
     }
     assert_eq!(fs::read_to_string(path)?, text);
     Ok(())
@@ -783,7 +805,6 @@ async fn repair_rechecks_connection_and_identity_after_confirmation() -> Result<
         adapter: Some(B.into()),
         repair: true,
     };
-    let path = Path::new("unused.toml");
     for connected in [true, false] {
         {
             let mut changed = radio.get_mut().await;
@@ -793,7 +814,7 @@ async fn repair_rechecks_connection_and_identity_after_confirmation() -> Result<
             }
         }
         let confirm = Input::new(&b"y\n"[..]);
-        let error = manage(&bus, &all, command(), &confirm, path)
+        let error = manage(&bus, &all, command(), &confirm, None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains(if connected {
@@ -824,9 +845,8 @@ async fn repair_requires_confirmation_and_repairs_only_selected_bond() -> Result
         adapter: Some(B.into()),
         repair: true,
     };
-    let path = Path::new("unused.toml");
     let decline = Input::new(&b"n\n"[..]);
-    assert!(manage(&bus, &all, command(), &decline, path).await.is_err());
+    assert!(manage(&bus, &all, command(), &decline, None).await.is_err());
     let after_decline = bluez::inventory(&bus).await?;
     assert!(after_decline
         .devices
@@ -834,7 +854,7 @@ async fn repair_requires_confirmation_and_repairs_only_selected_bond() -> Result
         .all(|dev| dev.paired && !dev.trusted));
     assert!(after_decline.adapters.iter().all(|a| !a.powered));
     let confirm = Input::new(&b"y\ny\ny\nNEXT\n"[..]);
-    manage(&bus, &all, command(), &confirm, path).await?;
+    manage(&bus, &all, command(), &confirm, None).await?;
     assert_eq!(confirm.line("remaining").await?, "NEXT");
     let now = bluez::inventory(&bus).await?;
     assert!(now.adapter(Some(B))?.powered);

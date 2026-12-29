@@ -1,5 +1,5 @@
-name: Release Linux packages
-run-name: Linux x64 and Raspberry Pi ARM64 · ${{ github.ref_name }}
+name: Release Debian packages
+run-name: Release ${{ github.ref_name }} for amd64 and arm64
 
 on:
   push:
@@ -11,66 +11,69 @@ permissions:
 
 jobs:
   package:
-    name: ${{ matrix.platform }}
+    if: ${{ !github.event.deleted }}
+    name: Package ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: Linux x64
+          - arch: amd64
             runner: ubuntu-24.04
-            arch: x64
-            deb_arch: amd64
-          - platform: Raspberry Pi 64-bit
+          - arch: arm64
             runner: ubuntu-24.04-arm
-            arch: arm64
-            deb_arch: arm64
     runs-on: ${{ matrix.runner }}
-    # Build natively against Debian 12's glibc on both runners.
     container: rust:1-bookworm
     timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      ARCH: ${{ matrix.arch }}
-      PACKAGE: ht2usrp-linux-${{ matrix.arch }}.tar.gz
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-
-      - name: Build the native release package
-        run: |
-          test "$(dpkg --print-architecture)" = "${{ matrix.deb_arch }}"
-          rustc -vV
-          make "dist-$ARCH"
-
-      - name: Verify archive, installation and example configurations
-        run: |
-          unpack="$RUNNER_TEMP/unpack"
-          stage="$RUNNER_TEMP/stage"
-          mkdir -p "$unpack"
-          tar -xzf "dist/$PACKAGE" -C "$unpack"
-          make -C "$unpack" install BINARY=./ht2usrp DESTDIR="$stage"
-          binary="$stage/usr/local/bin/ht2usrp"
-          docs="$stage/usr/local/share/doc/ht2usrp"
-          cmp "$unpack/ht2usrp" "$binary"
-          cmp LICENSE "$docs/LICENSE"
-          cmp ht2usrp.service "$stage/etc/systemd/system/ht2usrp.service"
-          "$binary" --version
-          for file in simplex.toml duplex.toml vr-n7600.toml vr-n7600-duplex.toml; do
-            "$binary" --check -c "$docs/$file" 2>&1 | grep -F 'TX enabled=false'
-          done
-          cd dist
-          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
-          sha256sum --check "$PACKAGE.sha256"
-
-      - name: Upload package and checksum
-        uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/deb
         with:
-          name: ht2usrp-linux-${{ matrix.arch }}
-          path: |
-            dist/${{ env.PACKAGE }}
-            dist/${{ env.PACKAGE }}.sha256
+          arch: ${{ matrix.arch }}
+          tag: ${{ github.ref_name }}
+      - name: Select only the tested tag version
+        id: package
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          path="dist/ht2usrp_${GITHUB_REF_NAME#v}_$ARCH.deb"
+          test "$(dpkg-deb -f "$path" Version)" = "${GITHUB_REF_NAME#v}"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: packages
+      - name: Publish both verified packages and SHA-256 checksums
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for arch in amd64 arm64; do
+            deb="ht2usrp_${version}_${arch}.deb"
+            test "$(dpkg-deb -f "$deb" Package)" = ht2usrp
+            test "$(dpkg-deb -f "$deb" Version)" = "$version"
+            test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+          done
+          files=("ht2usrp_${version}_amd64.deb" "ht2usrp_${version}_arm64.deb")
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "ht2usrp $GITHUB_REF_NAME" --generate-notes \
+            "${files[@]}" SHA256SUMS

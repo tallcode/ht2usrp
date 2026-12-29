@@ -229,7 +229,7 @@ mod tests {
     fn auto_profile_is_per_attempt_and_manual_settings_win() -> Result<()> {
         use Model::{VrN7500, VrN7600};
         let product = ModelMap::default().detect(crate::model::ProductId::Full(1));
-        let original = StationConfig::parse(include_str!("../../duplex.toml"))?;
+        let original = StationConfig::parse(include_str!("../../config/examples/duplex.toml"))?;
         let mut attempt = original.clone();
         attempt.rx.apply_profile(product);
         assert_eq!(attempt.rx.model, Some(VrN7500));
@@ -264,10 +264,10 @@ mod tests {
     #[test]
     fn examples_and_defaults() {
         for sample in [
-            include_str!("../../simplex.toml"),
-            include_str!("../../duplex.toml"),
-            include_str!("../../vr-n7600.toml"),
-            include_str!("../../vr-n7600-duplex.toml"),
+            include_str!("../../config/examples/simplex.toml"),
+            include_str!("../../config/examples/duplex.toml"),
+            include_str!("../../config/examples/vr-n7600.toml"),
+            include_str!("../../config/examples/vr-n7600-duplex.toml"),
         ] {
             assert!(!StationConfig::parse(sample).unwrap().tx_enabled);
         }

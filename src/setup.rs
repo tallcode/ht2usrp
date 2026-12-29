@@ -3,7 +3,7 @@ use crate::{
     bluez::{self, Adapter, BluezDeviceInfo, Inventory},
     cli::{Command, Input},
     config::{
-        file::{previous, previous_model_map, render, save, RadioSelection},
+        file::{needs_backup, previous, previous_model_map, render, save, RadioSelection},
         StationConfig,
     },
     model::{Model, ModelDetection},
@@ -21,7 +21,7 @@ const SCAN: Duration = Duration::from_secs(12);
 const MODELS: [Model; 2] = [Model::VrN7500, Model::VrN7600];
 const MODEL_CHOICES: &str = "[1] VR-N7500  [2] VR-N7600";
 
-pub async fn run(command: Command, path: &Path) -> Result<()> {
+pub async fn run(command: Command, path: &Path, station: Option<&StationConfig>) -> Result<()> {
     let input = Input::new(tokio::io::stdin());
     let bus = timeout(
         Duration::from_secs(8),
@@ -39,7 +39,7 @@ pub async fn run(command: Command, path: &Path) -> Result<()> {
     );
     match command {
         Command::Setup => wizard(&bus, &all, &input, path, SCAN, crate::runtime::test_links).await,
-        Command::Bluetooth(action) => management::manage(&bus, &all, action, &input, path).await,
+        Command::Bluetooth(action) => management::manage(&bus, &all, action, &input, station).await,
     }
 }
 
@@ -182,7 +182,8 @@ async fn wizard(
          输入 q 退出。测试禁发，已完成的蓝牙配对会保留。",
         path.display()
     );
-    if old.is_some() {
+    let replacing = old.as_deref().is_some_and(needs_backup);
+    if replacing {
         ensure!(
             input
                 .confirm("已有配置。仅保留 [model_map] 的映射值，其余配置将重新生成，保存前备份原文件。继续？")
@@ -230,7 +231,7 @@ async fn wizard(
     let final_cfg = StationConfig::parse(&text)?;
     ensure!(!final_cfg.tx_enabled, "向导禁止启用发射");
     eprintln!("\n最终配置（手动指定的 model 优先于 [model_map]）\n{text}");
-    let verb = if old.is_some() {
+    let verb = if replacing {
         "备份并替换"
     } else {
         "写入"
