@@ -91,7 +91,7 @@ sudoedit /etc/ht2usrp/config.toml
 ht2usrp --check
 ```
 
-For one radio, fill in only `[rx]`. For two radios, also fill in `[tx]`. The `address` field holds the radio's Bluetooth address. The `adapter` field holds the Bluetooth address of the adapter on the host. See the [configuration reference](CONFIGURATION.md).
+For one radio, fill in only `[rx]`. For two radios, also fill in `[tx]`. The `address` field holds the radio's Bluetooth address. The `adapter` field holds the Bluetooth address of the adapter on the host. See the [configuration reference](docs/CONFIGURATION.md).
 
 ## Check reception
 
@@ -227,4 +227,4 @@ A service that was stopped will stay stopped. Run `sudo systemctl start ht2usrp`
 
 Both options preserve Bluetooth pairings and user-created backups. Keep a separate copy of important settings outside `/etc/ht2usrp/`.
 
-[Configuration reference](CONFIGURATION.md) · [简体中文](README.md) · [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+[Configuration reference](docs/CONFIGURATION.md) · [简体中文](README.md) · [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)

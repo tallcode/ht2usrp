@@ -1,13 +1,13 @@
 # ht2usrp 配置参考
 
-[安装与运行指南](README.md) · [English README](README.en.md) · [协议与实机验收](PROTOCOL.md)
+[安装与运行指南](../README.md) · [English README](../README.en.md) · [协议与实机验收](PROTOCOL.md)
 
 默认配置文件为 `/etc/ht2usrp/config.toml`。安装 `.deb` 后，文件里只有注释。运行 `sudo ht2usrp setup` 生成配置，或根据 `/usr/share/doc/ht2usrp/examples/` 下的样例，用 `sudoedit /etc/ht2usrp/config.toml` 填写本机参数。向导和样例均默认禁发。请替换示例 MAC，并核对同机 ASL3 节点的 `duplex` 和端口。
 
 | 部署 | 样例 | TOML 结构 |
 | --- | --- | --- |
-| 单机收发互斥 | [simplex.toml](config/examples/simplex.toml) | `mode = "simplex"`，只写 `[rx]` |
-| 双机独立收发 | [duplex.toml](config/examples/duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
+| 单机收发互斥 | [simplex.toml](../config/examples/simplex.toml) | `mode = "simplex"`，只写 `[rx]` |
+| 双机独立收发 | [duplex.toml](../config/examples/duplex.toml) | `mode = "duplex"`，分别写 `[rx]` 和 `[tx]` |
 
 ## 未配置与配置错误
 
@@ -21,7 +21,7 @@
 | 符号链接失效、指向特殊文件、文件超过 1 MiB 或无读取权限 | 报告错误，返回 78。请检查路径和服务用户的读取权限 |
 | 编码错误、TOML 语法错误或参数不合法 | 报告错误，退出码为 78。systemd 不会自动重试，请修正并重新校验 |
 
-首次安装后服务保持停止，开机自启默认关闭。配置完成后先运行 `ht2usrp --check`。用 `sudo systemctl start ht2usrp` 单次启动，或用 `sudo systemctl enable --now ht2usrp` 同时启用开机自启并立即启动。安装、升级和卸载详见[安装指南](README.md#在-asl3-主机安装)。
+首次安装后服务保持停止，开机自启默认关闭。配置完成后先运行 `ht2usrp --check`。用 `sudo systemctl start ht2usrp` 单次启动，或用 `sudo systemctl enable --now ht2usrp` 同时启用开机自启并立即启动。参阅[安装指南](../README.md#在-asl3-主机安装)、[开机自启](../README.md#设置开机自启)和[升级与卸载](../README.md#升级与卸载)。
 
 ## 顶层参数
 

@@ -1,12 +1,12 @@
 # ht2usrp 协议与验收
 
-[安装与运行指南](README.md) · [English README](README.en.md) · [配置参考](CONFIGURATION.md)
+[安装与运行指南](../README.md) · [English README](../README.en.md) · [配置参考](CONFIGURATION.md)
 
 ht2usrp 负责在电台和 ASL3 之间传递音频及收发状态。Asterisk 的 `app_rpt` 负责本地中继、联网、DTMF、CW ID、播报、尾音和正常发射时限。本文记录程序的协议处理和验收方法。射频行为、静噪判据和双机并发性能仍需在目标设备上验证。
 
 ## 验机准备
 
-1. 选择[单工配置](config/examples/simplex.toml)或[双工配置](config/examples/duplex.toml)，替换 MAC，保持 `tx_enabled = false`。断开其他占用电台蓝牙连接的程序。
+1. 选择[单工配置](../config/examples/simplex.toml)或[双工配置](../config/examples/duplex.toml)，替换 MAC，保持 `tx_enabled = false`。断开其他占用电台蓝牙连接的程序。
 2. 逐台记录固件、信道、上下行频率、亚音和静噪。固定一个 FM 存储信道，关闭扫描、双守候和自动信标。双机的接收端如支持禁发，应在电台上启用。
 3. 关闭电台的音频中继，重新连接后检查 `autoRelay=false`，防止接收结束后自动重播。用 `ht2usrp --probe 60` 核对信道和实际接收音频。
 
@@ -23,7 +23,7 @@ ht2usrp 负责在电台和 ASL3 之间传递音频及收发状态。Asterisk 的
 
 ### 控制帧
 
-`FF 01 FLAGS LEN GROUP16 CMD16 DATA`，组号和命令均为大端，LEN 只计算 DATA。FLAGS 最低位表示尾部是否多一字节校验。当该位置 1 时，从 `FF` 到最后一个 DATA 字节逐字节异或，结果须等于尾部校验字节。例如 `FF 01 01 03 00 02 00 09 01 80 41 37` 的校验字节为 `37`。校验失败时丢弃本帧，不更新状态或退发确认。每条控制连接按错误计数 1、2、4、8 等限频告警。[CSR GAIA 封包实现](https://github.com/qiu-yongheng/FastBleTool/blob/master/gaiaLibraryforEclipse/src/main/java/com/csr/gaia/library/Gaia.java#L323-L345)
+`FF 01 FLAGS LEN GROUP16 CMD16 DATA`，组号和命令均为大端，LEN 只计算 DATA。FLAGS 最低位表示尾部是否多一字节校验。当该位置 1 时，从 `FF` 到最后一个 DATA 字节逐字节异或，结果须等于尾部校验字节。例如 `FF 01 01 03 00 02 00 09 01 80 41 37` 的校验字节为 `37`。校验失败时丢弃本帧，不更新状态或退发确认。每条控制连接按错误计数 1、2、4、8 等限频告警。
 
 发包默认 FLAGS=0。命令最高位为应答标志。下表列出只读探测和状态订阅的关键帧，不含写频和主动起发。
 
@@ -35,8 +35,6 @@ ht2usrp 负责在电台和 ASL3 之间传递音频及收发状态。Asterisk 的
 | 读取电台状态 | `FF 01 00 00 00 02 00 14` |
 
 状态查询应答 `0x8014` 先检查结果码为 0。事件命令 9 的首个数据字节为事件类型，1 表示电台状态。二者随后才是状态结构。首字节 `0x80` 电源、`0x40` 发射、`0x20` 静噪开、`0x10` 接收。第二字节 `0x02` 表示 AOC 已连。短状态仅两字节，扩展状态四字节才有第三字节高四位的 RSSI。缺失按未知处理。
-
-[四项通知](https://github.com/SarahRoseLives/SVXLink-BenshiModule/blob/7d552b2b5400eee20b4f143f769a8fd062983bc3/src/radio/RadioSession.cpp#L360-L366) · [BenLink 短状态](https://github.com/khusmann/benlink/blob/c4b9d22112402ea193d376f412bc028d1778fdb4/src/benlink/protocol/command/status.py#L22-L56)
 
 **长信道编号。** 两字节状态只给出当前信道的低四位。在单信道模式去掉 `READ_SETTINGS` 结果码后，信道 A 的低四位取第 0 字节高半字节，高四位取第 9 字节高半字节。比如 `0x40` 和 `0x10` 合并得到 ID 20。只按短状态会误读为 ID 4。超出设备存储容量的 ID 可能是键盘 VFO，即使 `READ_RF_CH` 成功也不能认作固定存储信道。
 
@@ -132,7 +130,9 @@ CI 和发布工作流在 `amd64` 和 `arm64` 上执行[软件包生命周期测�
 - 服务以非特权用户运行。升级保留进程和开机设置，手动重启后切换到新进程。
 - 模拟系统策略拒绝停服。卸载脚本必须确认服务已停止，否则中断卸载并提示先执行 `sudo systemctl stop ht2usrp`。正常卸载后核对旧进程已退出。
 
-虚拟机未连接实际电台。真实节点还应确认升级期间现有通联未中断，在维护窗口重启后能恢复收音。参阅[安装和升级指南](README.md#在-asl3-主机安装)。
+虚拟机未连接实际电台。真实节点还应确认升级期间现有通联未中断，在维护窗口重启后能恢复收音。参阅[安装指南](../README.md#在-asl3-主机安装)和[升级与卸载](../README.md#升级与卸载)。
+
+[发布检查](https://github.com/tallcode/ht2usrp/blob/main/tests/release.sh) 使用两个架构的真实安装包和模拟的 GitHub 接口。测试要求标签仍指向通过测试的提交，两份安装包与校验清单均上传完成且摘要相符。重复执行同一版本的发布流程时，已有文件必须与本次结果一致。测试不会创建实际标签或发布版本。
 
 ### 实机回归记录
 

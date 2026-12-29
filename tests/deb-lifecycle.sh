@@ -79,13 +79,20 @@ install_and_check() {
     [[ -f $config ]] || fail "missing default configuration"
     dpkg-query -W -f='${Conffiles}\n' ht2usrp | grep -Fq " $config "
     grep -Fq 'LicenseRef-MITNC-1.0' "$docs/copyright"
-    for doc in README.md README.en.md CONFIGURATION.md PROTOCOL.md; do
+    for doc in README.md README.en.md docs/CONFIGURATION.md docs/PROTOCOL.md; do
         [[ -s $docs/$doc ]] || fail "missing $doc"
     done
     grep -Fq '](README.en.md)' "$docs/README.md"
     grep -Fq '](README.md)' "$docs/README.en.md"
     for doc in README.md README.en.md; do
+        grep -Fq '](docs/CONFIGURATION.md)' "$docs/$doc"
+        grep -Fq '](copyright)' "$docs/$doc"
         grep -Fq '](examples/simplex.toml)' "$docs/$doc"
+    done
+    for doc in docs/CONFIGURATION.md docs/PROTOCOL.md; do
+        grep -Fq '](../README.md)' "$docs/$doc"
+        grep -Fq '](../README.en.md)' "$docs/$doc"
+        grep -Fq '](../examples/duplex.toml)' "$docs/$doc"
     done
     local samples=("$examples"/*.toml)
     [[ ${#samples[@]} == 2 ]] || fail "expected only simplex and duplex examples"

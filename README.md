@@ -91,7 +91,7 @@ sudoedit /etc/ht2usrp/config.toml
 ht2usrp --check
 ```
 
-单机只需填写 `[rx]`，双机还要填写 `[tx]`。`address` 是电台的蓝牙地址，`adapter` 是主机上的蓝牙适配器地址。详见[配置参考](CONFIGURATION.md)。
+单机只需填写 `[rx]`，双机还要填写 `[tx]`。`address` 是电台的蓝牙地址，`adapter` 是主机上的蓝牙适配器地址。详见[配置参考](docs/CONFIGURATION.md)。
 
 ## 检查能否收到声音
 
@@ -227,4 +227,4 @@ sudo journalctl -u ht2usrp -n 30 --no-pager
 
 两种方式都保留蓝牙配对和用户创建的备份。重要配置建议另存一份到 `/etc/ht2usrp/` 以外。
 
-[配置参考](CONFIGURATION.md) · [English](README.en.md) · [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)
+[配置参考](docs/CONFIGURATION.md) · [English](README.en.md) · [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)

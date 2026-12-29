@@ -23,7 +23,9 @@ override_dh_installsystemd:
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
 
 execute_after_dh_installdocs:
-	sed -i -e 's|](config/examples/|](examples/|g' -e 's|](LICENSE)|](copyright)|g' $(docdir)/*.md
+	install -Dm644 -t $(docdir)/docs docs/CONFIGURATION.md docs/PROTOCOL.md
+	sed -i -e 's|config/examples/|examples/|g' -e 's|](LICENSE)|](copyright)|g' \
+		$(docdir)/*.md $(docdir)/docs/*.md
 
 override_dh_compress:
 	dh_compress -X.toml -X.md
