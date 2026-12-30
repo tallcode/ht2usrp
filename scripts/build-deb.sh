@@ -34,4 +34,5 @@ export CARGO_TARGET_DIR="$root/target/deb"
 name="ht2usrp_${version}_${arch}.deb"
 test "$(dpkg-deb -f "$work/$name" Version)" = "$version"
 install -Dm644 "$work/$name" "dist/$name"
-echo "Built dist/$name"
+(cd dist && sha256sum "$name" > "$name.sha256")
+echo "Built dist/$name and dist/$name.sha256"

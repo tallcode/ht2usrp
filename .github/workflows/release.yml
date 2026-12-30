@@ -62,13 +62,16 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: deb-${{ matrix.arch }}
-          path: ${{ steps.package.outputs.path }}
+          path: |
+            ${{ steps.package.outputs.path }}
+            ${{ steps.package.outputs.path }}.sha256
           if-no-files-found: error
           compression-level: 0
 
   publish:
     needs: package
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:

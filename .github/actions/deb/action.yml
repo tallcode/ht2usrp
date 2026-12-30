@@ -54,3 +54,9 @@ runs:
         mapfile -t packages < <(printf '%s\n' dist/ht2usrp_*.deb | sort -V)
         test "${#packages[@]}" = 2
         ./tests/deb-lifecycle.sh "${packages[0]}" "${packages[1]}"
+        # Compare against the hashes recorded before the installation tests.
+        cd dist
+        for path in "${packages[@]}"; do
+          file=${path##*/}
+          sha256sum "$file" | cmp - "$file.sha256"
+        done
