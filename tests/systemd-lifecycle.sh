@@ -27,6 +27,8 @@ DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$(rea
 [[ $(dpkg-query -W -f='${db:Status-Status}' libsbc-dev 2>/dev/null || true) != installed ]]
 [[ $(systemctl is-enabled "$unit" || true) == disabled ]]
 [[ $(property ActiveState) == inactive ]]
+[[ $(property User) == ht2usrp && $(property Group) == ht2usrp ]]
+[[ $(property DynamicUser) == no ]]
 systemctl start "$unit"
 wait_for ActiveState inactive
 [[ $(property ExecMainStatus) == 0 ]]
@@ -43,19 +45,47 @@ systemctl reset-failed "$unit"
 
 # Use the receive-only example on a VM without a paired radio.
 cp /usr/share/doc/ht2usrp/examples/simplex.toml "$conf"
+# The bridge should also work when the administrator restricts config access.
+chown root:ht2usrp "$conf"
+chmod 0640 "$conf"
 ht2usrp --check 2>&1 | grep -F 'TX enabled=false'
+# A service in a D-Bus reconnect loop is also 'active'. Check the Rust
+# client's actual system bus handshake, even on runners with no BlueZ adapter.
+dropin="/run/systemd/system/$unit.d"
+mkdir -p "$dropin"
+printf '[Service]\nEnvironment=HT2USRP_LOG=debug\n' > "$dropin/test-bus.conf"
+systemctl daemon-reload
+check_bus() {
+    local invocation log
+    invocation=$(property InvocationID)
+    for _ in {1..30}; do
+        log=$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation")
+        if [[ $log == *"Connected to the system D-Bus"* ]]; then
+            local pid
+            pid=$(property MainPID)
+            [[ $pid -gt 1 && $(ps -o euid= -p "$pid") -eq $(id -u ht2usrp) ]]
+            [[ $(ps -o egid= -p "$pid") -eq $(id -g ht2usrp) ]]
+            [[ $(property NRestarts) == 0 ]]
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "No successful system D-Bus handshake for $invocation" >&2
+    return 1
+}
 systemctl enable --now "$unit"
 wait_for ActiveState active
-sleep 2
+check_bus
 pid=$(property MainPID)
-[[ $pid -gt 1 && $(ps -o euid= -p "$pid") -gt 0 ]]
 dpkg -i "$2"
 systemctl is-enabled "$unit"
 [[ $(property MainPID) == "$pid" ]]
 systemctl try-restart "$unit"
 wait_for ActiveState active
-sleep 2
+check_bus
 [[ $(property MainPID) -gt 1 && $(property MainPID) != "$pid" ]]
+rm "$dropin/test-bus.conf"
+systemctl daemon-reload
 
 # Simulate a policy-rc.d refusal without modifying the host's policy.
 stub=$(mktemp -d)

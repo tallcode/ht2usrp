@@ -5,7 +5,12 @@ After=bluetooth.service
 
 [Service]
 Type=simple
-DynamicUser=yes
+User=ht2usrp
+Group=ht2usrp
+CPUAccounting=yes
+MemoryAccounting=yes
+RemoveIPC=yes
+RestrictSUIDSGID=yes
 ExecStart=/usr/bin/ht2usrp
 Restart=on-failure
 RestartPreventExitStatus=78

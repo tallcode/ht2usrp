@@ -118,7 +118,7 @@ fn run() -> Result<()> {
     if args.check {
         let output = cfg.output();
         eprintln!(
-            "Configuration OK: {:?}, RX={} TX={} TX enabled={} output_model={} {}bitpool={} prebuffer_ms={} lead_ms={}",
+            "Configuration OK: {:?}, RX={} TX={} TX enabled={} output_model={} {}bitpool={} prebuffer_ms={} lead_ms={} expected_tx_hz={} watchdog_ms={} max_tx_seconds={}",
             cfg.mode,
             cfg.rx.address,
             output.address,
@@ -127,8 +127,14 @@ fn run() -> Result<()> {
             if output.model.is_none() { "(offline fallback) " } else { "" },
             output.bitpool(),
             output.prebuffer_ms(),
-            cfg.lead_ms
+            cfg.lead_ms,
+            cfg.expected_tx_hz,
+            cfg.watchdog_ms,
+            cfg.max_tx_seconds
         );
+        if cfg.tx_enabled && cfg.expected_tx_hz == 0 {
+            eprintln!("Warning: TX is enabled without a frequency comparison. Set expected_tx_hz to the verified transmit frequency in Hz.");
+        }
         for (id, model) in cfg.model_map.entries() {
             eprintln!("model_map {id} = {}", model.as_str());
         }

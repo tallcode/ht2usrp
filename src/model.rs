@@ -95,7 +95,10 @@ pub struct ModelMap(BTreeMap<ProductId, Model>);
 impl Default for ModelMap {
     fn default() -> Self {
         // Register only verified product IDs.
-        Self(BTreeMap::from([(ProductId::Full(1), Model::VrN7500)]))
+        Self(BTreeMap::from([
+            (ProductId::Full(1), Model::VrN7500),
+            (ProductId::Full(0x0107), Model::VrN7600),
+        ]))
     }
 }
 
@@ -151,10 +154,21 @@ mod tests {
     fn only_verified_products_have_default_profiles() {
         let map = ModelMap::default();
         assert_eq!(map.detect(Full(1)), Identified(VrN7500));
+        assert_eq!(map.detect(Full(0x0107)), Identified(VrN7600));
+        assert_eq!(map.detect(Compact(7)), Unknown);
         assert_eq!(map.detect(Full(2)), Unsupported);
         for product in [Full(0), Full(0x7600), Compact(0), Compact(1)] {
             assert_eq!(map.detect(product), Unknown);
         }
+    }
+
+    #[test]
+    fn wizard_lists_the_default_product_and_allows_an_explicit_override() {
+        assert!(ModelMap::default()
+            .toml_section()
+            .contains("0x0107 = \"vr-n7600\""));
+        let custom: ModelMap = toml::from_str("0x0107 = 'vr-n7500'").unwrap();
+        assert_eq!(custom.detect(Full(0x0107)), Identified(VrN7500));
     }
 
     #[test]

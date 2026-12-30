@@ -43,7 +43,9 @@ pub async fn channels(cfg: &RadioConfig) -> Result<(u8, u8)> {
         };
         let (control, audio) = timeout(LIMIT, async {
             let socket = linux::sdp(remote, local).await?;
-            crate::sdp::discover(&socket, cfg.control_channel, cfg.audio_channel).await
+            crate::sdp::discover(&socket, cfg.control_channel, cfg.audio_channel)
+                .await
+                .context("SDP service discovery")
         })
         .await
         .context("SDP timed out")??;
@@ -52,6 +54,28 @@ pub async fn channels(cfg: &RadioConfig) -> Result<(u8, u8)> {
     }
     #[cfg(not(target_os = "linux"))]
     anyhow::bail!("Bluetooth mode requires Linux with BlueZ")
+}
+
+// RFCOMM control and audio must remain on the selected adapter even if
+// the USB controller disappears and Linux reroutes a connection attempt.
+#[cfg(any(target_os = "linux", test))]
+fn verify_binding(expected: Option<[u8; 6]>, actual: [u8; 6]) -> Result<()> {
+    ensure!(
+        actual != [0; 6] && expected.is_none_or(|address| address == actual),
+        "RFCOMM connected through an unexpected local adapter"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn rfcomm_requires_a_specific_consistent_local_adapter() {
+    let rx = [1, 2, 3, 4, 5, 6];
+    let tx = [1, 2, 3, 4, 5, 7];
+    assert!(verify_binding(None, rx).is_ok());
+    assert!(verify_binding(Some(rx), rx).is_ok());
+    assert!(verify_binding(Some(rx), tx).is_err());
+    assert!(verify_binding(None, [0; 6]).is_err());
 }
 
 pub struct Stream(AsyncFd<Socket>);
@@ -167,10 +191,13 @@ mod linux {
             Domain::from(libc::AF_BLUETOOTH),
             kind,
             Some(Protocol::from(proto)),
-        )?;
+        )
+        .context("Cannot open Classic Bluetooth socket")?;
         socket.set_nonblocking(true)?;
         if let Some(addr) = local {
-            socket.bind(&addr)?;
+            socket
+                .bind(&addr)
+                .context("Cannot bind local Bluetooth adapter")?;
         }
         let result = socket.connect(&remote);
         let stream = Stream::new(socket)?;
@@ -219,6 +246,7 @@ mod linux {
         );
         // SAFETY: family and minimum length checked, sockaddr_storage is aligned.
         let adapter = unsafe { (*bound.as_ptr().cast::<Address>()).addr };
+        verify_binding(local, adapter)?;
         Ok((stream, adapter))
     }
 }

@@ -9,7 +9,7 @@ Homepage: https://github.com/tallcode/ht2usrp
 
 Package: ht2usrp
 Architecture: amd64 arm64
-Depends: ${shlibs:Depends}, ${misc:Depends}, bluez
+Depends: ${shlibs:Depends}, ${misc:Depends}, adduser, bluez
 Description: Bluetooth radio bridge for AllStarLink USRP
  Connect a Vero radio to a local ASL3 node over Classic
  Bluetooth. Supports simplex and two-radio duplex installations with

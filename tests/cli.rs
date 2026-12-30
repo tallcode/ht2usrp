@@ -19,6 +19,24 @@ fn documented_configurations_are_receive_only() {
 }
 
 #[test]
+fn check_reports_the_tx_frequency_guard_without_opening_the_radio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("tx.toml");
+    for hz in [0, 145_200_000] {
+        std::fs::write(
+            &file,
+            format!("mode='simplex'\ntx_enabled=true\nexpected_tx_hz={hz}\n[rx]\naddress='AA:BB:CC:DD:EE:01'"),
+        ).unwrap();
+        let output = cli().args(["--check", "-c"]).arg(&file).output().unwrap();
+        assert!(output.status.success());
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(log.contains(&format!("expected_tx_hz={hz}")));
+        assert!(log.contains("watchdog_ms=400 max_tx_seconds=180"));
+        assert_eq!(log.contains("without a frequency comparison"), hz == 0);
+    }
+}
+
+#[test]
 fn version_and_default_path_are_visible_without_configuration() {
     let version = cli().arg("--version").output().unwrap();
     assert!(version.status.success());
@@ -166,6 +184,7 @@ fn check_shows_merged_model_map_and_rejects_ambiguous_keys() {
     let message = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{message}");
     assert!(message.contains("model_map 0x0001 = vr-n7500"));
+    assert!(message.contains("model_map 0x0107 = vr-n7600"));
     assert!(message.contains("model_map 0x12ab = vr-n7600"));
     assert!(message.contains("model_map compact-0x01 = vr-n7500"));
     let invalid = check("0x12ab='vr-n7600'\n0x12AB='vr-n7500'");

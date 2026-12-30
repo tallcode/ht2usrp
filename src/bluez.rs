@@ -2,7 +2,7 @@
 use crate::config::{bdaddr, RadioConfig, StationConfig};
 use anyhow::{ensure, Context, Result};
 use std::{collections::HashMap, time::Duration};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use zbus::{
     fdo::{ManagedObjects, ObjectManagerProxy},
     zvariant::Value,
@@ -203,13 +203,38 @@ async fn verify(proxy: &Proxy<'_>, mac: &str) -> Result<()> {
 }
 pub async fn power(bus: &Connection, adapter: &Adapter) -> Result<()> {
     let p = proxy(bus, &adapter.path, ADAPTER).await?;
-    verify(&p, &adapter.mac).await?;
-    if !p.get_property::<bool>("Powered").await? {
-        p.set_property("Powered", true)
+    // BlueZ can still be bringing up the controller after a cold boot.
+    // Recheck identity and power before retrying. Never unblock rfkill here.
+    let powered = async || -> Result<bool> {
+        verify(&p, &adapter.mac).await?;
+        p.get_property::<bool>("Powered")
             .await
-            .context("Cannot power on the Bluetooth adapter. Check permissions and rfkill.")?;
+            .with_context(|| format!("Cannot read {} power state", adapter.id()))
+    };
+    let mut retries = [250, 750].into_iter();
+    loop {
+        if powered().await? {
+            return Ok(());
+        }
+        let result = p.set_property("Powered", true).await;
+        // A successful setter alone does not establish that the same
+        // controller is ready, especially after USB re-enumeration.
+        if powered().await? {
+            return Ok(());
+        }
+        let error = match result {
+            Err(e) => anyhow::Error::from(e),
+            Ok(()) => anyhow::anyhow!("BlueZ still reports Powered=false"),
+        };
+        let Some(delay_ms) = retries.next() else {
+            return Err(error).with_context(|| format!(
+                "BlueZ could not power on local adapter {} ({}). Check 'rfkill list bluetooth' and 'journalctl -u bluetooth -b' before pairing",
+                adapter.id(), adapter.mac
+            ));
+        };
+        tracing::warn!(adapter = adapter.id(), %error, delay_ms, "Local Bluetooth power-on failed, retrying");
+        sleep(Duration::from_millis(delay_ms)).await;
     }
-    Ok(())
 }
 
 pub async fn device_proxy<'a>(
@@ -423,8 +448,10 @@ fn verify_pairings(current: &Inventory, resolved: &StationConfig) -> Result<()> 
 }
 
 pub async fn ready(cfg: &StationConfig) -> Result<StationConfig> {
-    let bus = Connection::system()
+    let bus = timeout(Duration::from_secs(3), Connection::system())
         .await
-        .context("system D-Bus unavailable")?;
+        .context("system D-Bus handshake timed out after 3s")?
+        .context("system D-Bus unavailable before radio connection. Check dbus.service and the service account with 'systemctl show ht2usrp -p User -p DynamicUser'")?;
+    tracing::debug!("Connected to the system D-Bus");
     prepare(&bus, cfg).await
 }

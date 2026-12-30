@@ -83,6 +83,8 @@ impl Manager {
 struct Controller {
     address: &'static str,
     powered: bool,
+    power_failures: usize,
+    power_delays: usize,
     scanning: bool,
 }
 #[zbus::interface(name = "org.bluez.Adapter1")]
@@ -96,8 +98,17 @@ impl Controller {
         self.powered
     }
     #[zbus(property)]
-    fn set_powered(&mut self, value: bool) {
+    fn set_powered(&mut self, value: bool) -> fdo::Result<()> {
+        if self.power_failures > 0 {
+            self.power_failures -= 1;
+            return Err(fdo::Error::Failed("Authentication Failed".into()));
+        }
+        if self.power_delays > 0 {
+            self.power_delays -= 1;
+            return Ok(());
+        }
         self.powered = value;
+        Ok(())
     }
     fn set_discovery_filter(&self, filter: HashMap<String, OwnedValue>) {
         assert_eq!(<&str>::try_from(&filter["Transport"]).unwrap(), "bredr");
@@ -222,6 +233,8 @@ async fn fake_named(
                 Controller {
                     address,
                     powered: false,
+                    power_failures: 0,
+                    power_delays: 0,
                     scanning: false,
                 },
             )
@@ -243,6 +256,64 @@ async fn fake_named(
         }
     }
     Ok((service, app))
+}
+
+#[tokio::test]
+async fn local_power_retries_are_bounded_and_distinct_from_pairing() -> Result<()> {
+    let (service, bus) = fake().await?;
+    let all = bluez::inventory(&bus).await?;
+    for (id, failures) in [("hci0", 1), ("hci1", 4)] {
+        let adapter = all.adapter(Some(id))?;
+        let controller = service
+            .object_server()
+            .interface::<_, Controller>(adapter.path.as_str())
+            .await?;
+        controller.get_mut().await.power_failures = failures;
+        let result = bluez::power(&bus, adapter).await;
+        if failures == 1 {
+            result?;
+            assert!(controller.get().await.powered);
+        } else {
+            let message = format!("{:#}", result.unwrap_err());
+            assert!(
+                message.contains(id) && message.contains("Authentication Failed"),
+                "{message}"
+            );
+            assert_eq!(controller.get().await.power_failures, 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn accepted_power_change_still_requires_the_expected_controller_to_be_ready() -> Result<()> {
+    let (service, bus) = fake().await?;
+    let all = bluez::inventory(&bus).await?;
+    let adapter = all.adapter(Some("hci0"))?;
+    let controller = service
+        .object_server()
+        .interface::<_, Controller>(adapter.path.as_str())
+        .await?;
+    controller.get_mut().await.power_delays = 1;
+    bluez::power(&bus, adapter).await?;
+    assert!(controller.get().await.powered);
+
+    // An unplugged controller's index may be reused while we are backing off.
+    controller.get_mut().await.powered = false;
+    controller.get_mut().await.power_delays = 1;
+    let swap = async {
+        while controller.get().await.power_delays > 0 {
+            tokio::task::yield_now().await;
+        }
+        controller.get_mut().await.address = "AB:CD:00:00:00:03";
+    };
+    let (result, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(bluez::power(&bus, adapter), swap)
+    })
+    .await?;
+    assert!(result.unwrap_err().to_string().contains("device changed"));
+    assert!(!controller.get().await.powered);
+    Ok(())
 }
 
 async fn success(cfg: &StationConfig) -> Result<DetectedModels> {
@@ -719,6 +790,8 @@ async fn cold_boot_powers_both_controllers_and_tracks_reenumeration() -> Result<
             Controller {
                 address: B,
                 powered: false,
+                power_failures: 0,
+                power_delays: 0,
                 scanning: false,
             },
         )

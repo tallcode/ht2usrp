@@ -17,6 +17,8 @@ backup=/etc/ht2usrp/ht2usrp-local.toml.bak
 docs=/usr/share/doc/ht2usrp
 examples=$docs/examples
 service=ht2usrp.service
+account=ht2usrp
+service_uid=
 [[ ! -e $binary && ! -e /etc/ht2usrp && ! -e /etc/systemd/system/$service ]] ||
     fail "expected a clean system"
 
@@ -27,6 +29,7 @@ for deb in "$old" "$new"; do
     [[ $(dpkg-deb -f "$deb" Package) == ht2usrp ]] || fail "wrong package: $deb"
     [[ $(dpkg-deb -f "$deb" Architecture) == "$arch" ]] || fail "wrong architecture: $deb"
     deps=$(dpkg-deb -f "$deb" Depends)
+    [[ $deps =~ (^|,)[[:space:]]*adduser([[:space:],]|$) ]] || fail "missing adduser dependency: $deps"
     [[ $deps =~ (^|,)[[:space:]]*libsbc1([[:space:],]|$) ]] || fail "missing libsbc1 dependency: $deps"
     [[ $deps != *libsbc-dev* ]] || fail "development files required at runtime: $deps"
 done
@@ -74,8 +77,17 @@ install_and_check() {
     [[ $("$binary" --version) == "ht2usrp $version" ]] || fail "wrong binary version"
     unit=$(dpkg-query -L ht2usrp | grep -Ex '/(usr/)?lib/systemd/system/ht2usrp\.service')
     grep -Fxq "ExecStart=$binary" "$unit"
+    grep -Fxq "User=$account" "$unit"
+    grep -Fxq "Group=$account" "$unit"
+    [[ $(id -u "$account") -gt 0 && $(id -gn "$account") == "$account" ]]
+    [[ $(getent -s files passwd "$account" | cut -d: -f6,7) == /nonexistent:/usr/sbin/nologin ]]
+    [[ $(getent -s files group "$account" | cut -d: -f3) == "$(id -g "$account")" ]]
+    service_uid=${service_uid:-$(id -u "$account")}
+    [[ $(id -u "$account") == "$service_uid" ]] || fail "service UID changed"
     grep -Fxq 'Restart=on-failure' "$unit"
     grep -Fxq 'RestartPreventExitStatus=78' "$unit"
+    grep -Fxq 'CPUAccounting=yes' "$unit"
+    grep -Fxq 'MemoryAccounting=yes' "$unit"
     systemd-analyze verify "$unit"
     # No systemd PID 1 in CI. Also check the generated maintainer script
     # for activation commands that a container's policy-rc.d would suppress.
@@ -150,10 +162,10 @@ for state in disabled enabled; do
     cmp "$scratch/station" "$config"
     expect_cli 0 'TX enabled=false' --check
     # Match the service's unprivileged access, even in a root container.
-    setpriv --reuid=nobody --regid=nogroup --clear-groups "$binary" --check
+    setpriv --reuid="$account" --regid="$account" --clear-groups "$binary" --check
     chmod 0600 "$config"
     status=0
-    setpriv --reuid=nobody --regid=nogroup --clear-groups "$binary" --check || status=$?
+    setpriv --reuid="$account" --regid="$account" --clear-groups "$binary" --check || status=$?
     [[ $status == 78 ]] || fail "unreadable configuration should exit 78"
     chmod 0644 "$config"
 
@@ -168,6 +180,7 @@ for state in disabled enabled; do
         cp "$scratch/station" "$backup"
     fi
     dpkg --purge ht2usrp
+    [[ $(id -u "$account") == "$service_uid" ]] || fail "purge must not recycle the account"
     [[ ! -e $config && ! -e $lock ]] || fail "conffile or lock left by purge"
     if [[ $state == enabled ]]; then
         cmp "$scratch/station" "$backup"
@@ -179,6 +192,19 @@ done
 echo "Checking fresh install of the newer version and direct purge"
 install_and_check "$new" disabled
 expect_unconfigured
+# A name collision with a non-local account must stop configuration. Hide
+# only the local passwd record from postinst without changing the real user.
+dpkg-query --control-show ht2usrp postinst > "$scratch/postinst"
+cat > "$scratch/getent" <<'EOF'
+#!/bin/sh
+if [ "$*" = "-s files passwd ht2usrp" ]; then exit 2; fi
+exec /usr/bin/getent "$@"
+EOF
+chmod +x "$scratch/getent"
+if PATH="$scratch:$PATH" sh "$scratch/postinst" configure > "$scratch/log" 2>&1; then
+    fail "accepted a non-local service account"
+fi
+grep -Fq 'dedicated local ht2usrp user' "$scratch/log"
 dpkg --purge ht2usrp
 [[ ! -e $config && ! -e $binary ]]
 cmp "$scratch/station" "$backup"

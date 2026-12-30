@@ -38,7 +38,7 @@ fn prepare_config_dir(path: &Path, default_path: &Path) -> Result<()> {
     match fs::metadata(dir) {
         Ok(meta) => ensure!(meta.is_dir(), "{} is not a directory", dir.display()),
         Err(error) if error.kind() == ErrorKind::NotFound && path == default_path => {
-            // A restrictive umask must not prevent the systemd dynamic user
+            // A restrictive umask must not prevent the service account
             // from traversing the new directory. Never chmod an existing one.
             fs::DirBuilder::new()
                 .mode(0o755)

@@ -1,6 +1,28 @@
 #!/bin/sh
 set -e
 
+if [ "$1" = configure ]; then
+    # Use a persistent identity that the system bus can resolve.
+    account=ht2usrp
+    if ! getent passwd "$account" >/dev/null; then
+        adduser --system --group --no-create-home --home /nonexistent \
+            --shell /usr/sbin/nologin "$account"
+    fi
+    # Avoid silently reusing a network account, a login account, or a group
+    # that resolves differently through NSS than the package's local group.
+    uid=$(id -u "$account")
+    gid=$(id -g "$account")
+    if [ "$uid" = 0 ] || [ "$gid" = 0 ] ||
+       [ "$(getent -s files passwd "$account" | cut -d: -f3,4,6,7)" != "$uid:$gid:/nonexistent:/usr/sbin/nologin" ] ||
+       [ "$(getent -s files group "$account" | cut -d: -f3)" != "$gid" ] ||
+       [ "$(getent group "$account" | cut -d: -f3)" != "$gid" ] ||
+       [ "$(getent passwd "$uid" | cut -d: -f1)" != "$account" ] ||
+       [ "$(getent group "$gid" | cut -d: -f1)" != "$account" ]; then
+        echo "Expected a dedicated local ht2usrp user and group with home /nonexistent and shell /usr/sbin/nologin." >&2
+        exit 1
+    fi
+fi
+
 #DEBHELPER#
 
 if [ "$1" = configure ]; then
