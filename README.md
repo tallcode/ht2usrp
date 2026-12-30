@@ -2,7 +2,7 @@
 
 简体中文 · [English](README.en.md)
 
-ht2usrp 通过蓝牙把威诺 VR-N7500 接入同一台 Linux 主机上的 AllStarLink 3（ASL3）节点。可以用一台电台单工收发，也可以用两台电台分别接收和发射。无需额外声卡。
+ht2usrp 通过蓝牙把威诺 VR-N7500 或 VR-N7600 接入同一台 Linux 主机上的 AllStarLink 3（ASL3）节点。可以用一台电台单工收发，也可以用两台电台分别接收和发射。无需额外声卡。
 
 **建议先完成只收测试，再考虑发射。** 安装包不会自动启动桥接服务。配置向导和两份示例默认禁发。实际收发效果仍需在你的电台和固件上验证。
 
@@ -167,14 +167,27 @@ systemctl is-active ht2usrp
 
 主机先启动、电台稍后通电或蓝牙中途断开时，服务会自动重试。请确认电台恢复供电后能自行开机、启用蓝牙并回到预期信道。主机无法唤醒未开机的电台。
 
+建议在禁发状态下做一次断线恢复测试。先让电台关机，等日志出现 `Disconnected` 后再开机。检查新一轮 `Station connected`、`Bridge ready` 中的设备地址和角色，然后确认 ASL3 又能收到声音。双机需要两台都恢复。蓝牙重连后不会重放之前积压的语音。
+
 ## 需要发射时
 
 只收用户可以跳过本节。请在获准使用的频率和受控条件下测试，先用低功率、合适的假负载和独立接收设备，设置电台自身的发射限时（TOT）。蓝牙断开或主机断电时，软件可能无法让电台停止发射。
 
 1. 核对实际发射机、发射频率和亚音。使用固定 FM 存储信道，关闭反频、频差模式和脱网直通。
-2. 执行 `sudoedit /etc/ht2usrp/config.toml`。在第一个 `[rx]` 等表头之前，将 `expected_tx_hz` 填为核对过的发射频率，单位为整数 Hz。值为 `0` 会跳过频率比较。
-3. 确认无误后才把 `tx_enabled` 改为 `true`。执行 `ht2usrp --check && sudo systemctl restart ht2usrp`。
+2. 断开上游，确认节点空闲，运行 `sudo systemctl stop ht2usrp`。执行 `sudoedit /etc/ht2usrp/config.toml`，在第一个表头（如 `[model_map]`）之前修改已有的 `expected_tx_hz`，填入实际发射频率的整数 Hz 值。`0` 会跳过频率比较。
+3. 把同一区域的 `tx_enabled` 改为 `true`，执行 `ht2usrp --check` 核对开关、频率、下行超时和最大发射时长。这是离线检查。准备好试发后执行 `sudo systemctl start ht2usrp`。服务在连接时、每次起发前和发射期间都会读取电台设置。运行中请勿切换或编辑信道。
 4. 从 ASL3 触发一次短播报。核对 `TX start`、`TX off confirmed` 和电台实际收发状态。若电台持续发射，请立即在电台端停发，恢复禁发配置并排查。
+
+### 如何确认收发正常
+
+```sh
+sudo journalctl -u ht2usrp -b -n 100 --no-pager -o short-precise
+sudo asterisk -rx 'usrp show'
+```
+
+- 单机先收一段语音，等 `RX COS off` 后试发，等 `TX off confirmed` 后再检查一次收音。单工信道忙时或上一段尚未确认退发时，新通话会被丢弃。等信道空闲后重新发起。
+- `TX start` 表示开始送音，`TX observed` 表示观察到电台正在发射。`TX end sent` 后还要看 `TX off confirmed`。两者之间可能相隔一秒左右。请同时核对电台指示灯和独立接收设备。
+- `Bridge online` 的 `rx_calls`、`tx_calls` 和时长按本次连接统计。重新连接后会清零。首份汇总约一分钟后出现，空闲时约十分钟一次。查看[日志字段说明](docs/CONFIGURATION.md#配置保存与日志)。
 
 ## 常见问题
 
@@ -184,9 +197,24 @@ systemctl is-active ht2usrp
 | `invalid configuration` 或退出码 `78` | 执行 `ht2usrp --check`，查看错误位置。检查文件路径和权限，确保服务用户能读到文件。修复后手动重启 |
 | 找不到蓝牙适配器 | 执行 `systemctl status bluetooth` 和 `ht2usrp bluetooth adapters`，确认主机蓝牙已打开 |
 | 显示已配对，但一直没有 `Bridge ready` | 执行 `ht2usrp bluetooth status`。核对 MAC、适配器和电台电源，断开其他客户端，检查最近一次连接失败的日志 |
+| 手动探测成功，服务提示 `system D-Bus unavailable` | 执行 `systemctl show ht2usrp -p User -p DynamicUser`，确认使用 `ht2usrp` 且 `DynamicUser=no`。用 `sudo -u ht2usrp ht2usrp bluetooth adapters` 检查服务账户是否能访问蓝牙 |
+| 打开本机蓝牙时报错 | 查看 `rfkill list bluetooth` 和 `sudo journalctl -u bluetooth -b -n 30`。若蓝牙被软件禁用且你要打开它，执行 `sudo rfkill unblock bluetooth` 后重试 |
 | 双机只有一台可以连接 | 确认 RX 和 TX 地址不同。逐台验证配对，再试用两个适配器分别连接 |
 | 有 `RX COS on`，ASL3 没有声音 | 核对目标节点、`chan_usrp` 加载状态、两个端口的顺序和 `usrp show` 收包计数 |
 | 能收不能发 | 检查是否仍为默认禁发配置、发射频率是否匹配，以及单工电台是否正忙。先看日志，保留发射保护 |
+| 出现 `TX readback`、`radio memory changed` 或 `start_timeout=true` | 核对固定信道、频率和蓝牙连接质量。首包等待校验超时会放弃本段。反复出现时保留完整日志，避免靠调大 `watchdog_ms` 解决 |
+| 蓝牙通道号有时不同 | 保持 `control_channel = 0` 和 `audio_channel = 0`，服务会在每次连接时重新查找通道 |
+
+### 树莓派供电与服务账户
+
+如果系统提供 `vcgencmd`，运行 `vcgencmd get_throttled`。例如 `0x50000` 表示本次开机以来出现过欠压和节流，查询时两项均已解除。先核查电源和线材，再用下面的命令对照故障时间。单凭历史标志无法确定蓝牙断线的原因。[树莓派官方状态说明](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled)
+
+```sh
+sudo journalctl -k -b --no-pager -o short-precise | grep -Ei 'under.?voltage|voltage normali[sz]ed|throttl'
+systemctl show ht2usrp -p User -p Group -p DynamicUser -p DropInPaths -p NRestarts -p MemoryCurrent -p MemoryPeak
+```
+
+安装包使用专用账户 `ht2usrp:ht2usrp`。如果显示个人账户，先用 `systemctl cat ht2usrp` 检查本机覆盖配置。`/run` 下的临时覆盖会在重启后消失。更改账户前确认专用账户可执行 `sudo -u ht2usrp ht2usrp --check`，并在禁发状态下复测蓝牙。
 
 ### 重新扫描或配对
 
@@ -227,6 +255,6 @@ sudo journalctl -u ht2usrp -n 30 --no-pager
 | 删除程序和服务，保留配置 | `sudo apt remove ht2usrp` |
 | 同时清除软件包管理的配置 | `sudo apt purge ht2usrp` |
 
-两种方式都保留蓝牙配对和用户创建的备份。重要配置建议另存一份到 `/etc/ht2usrp/` 以外。
+两种方式都保留蓝牙配对、用户创建的备份和专用的非登录账户 `ht2usrp`。重要配置建议另存一份到 `/etc/ht2usrp/` 以外。
 
 [配置参考](docs/CONFIGURATION.md) · [English](README.en.md) · [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)

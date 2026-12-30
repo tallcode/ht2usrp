@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · English
 
-ht2usrp connects a Vero VR-N7500 radio over Bluetooth to an AllStarLink 3 (ASL3) node running on the same Linux host. Use one radio for simplex operation or two radios for duplex, with one receiving and the other transmitting. No extra sound card is needed.
+ht2usrp connects a Vero VR-N7500 or VR-N7600 radio over Bluetooth to an AllStarLink 3 (ASL3) node running on the same Linux host. Use one radio for simplex operation or two radios for duplex, with one receiving and the other transmitting. No extra sound card is needed.
 
 **Test reception before enabling transmission.** Installing the package leaves the bridge service stopped. The setup wizard and both examples disable transmission by default. You still need to verify reception and transmission on your own radios and firmware.
 
@@ -167,14 +167,27 @@ The two status checks should return `enabled` and `active`, respectively. After 
 
 The service retries automatically if the host starts before the radio or Bluetooth disconnects during use. Check that each radio powers on, enables Bluetooth, and returns to the intended channel after power is restored. The host cannot wake a powered-off radio.
 
+Test recovery with transmission disabled. Power off the radio, wait for `Disconnected`, then turn it back on. Look for a new `Station connected` and `Bridge ready`, check the addresses and roles, and verify that ASL3 receives audio again. Duplex requires both radios to recover. The bridge discards old audio when reconnecting.
+
 ## Enable transmission if needed
 
 Skip this section for receive-only operation. Test under controlled conditions on a frequency you are authorized to use. Start with low power, a suitable dummy load, and a separate receiver. Set the radio's own transmit time-out timer (TOT). If Bluetooth disconnects or the host loses power, the software may be unable to stop the radio from transmitting.
 
 1. Check which radio will transmit and verify its transmit frequency and tone. Use a fixed FM memory channel. Turn off reverse, frequency offset mode, and talkaround.
-2. Run `sudoedit /etc/ht2usrp/config.toml`. Before the first table heading, such as `[rx]`, set `expected_tx_hz` to the verified transmit frequency in whole Hz. A value of `0` skips the frequency check.
-3. Only after verifying these settings, change `tx_enabled` to `true`. Run `ht2usrp --check && sudo systemctl restart ht2usrp`.
+2. Disconnect upstream links, confirm the node is idle and run `sudo systemctl stop ht2usrp`. Run `sudoedit /etc/ht2usrp/config.toml`. Above the first table heading, such as `[model_map]`, edit the existing `expected_tx_hz` setting to match the transmit frequency in whole Hz. A value of `0` skips the frequency check.
+3. Change `tx_enabled` to `true` in the same section. Run `ht2usrp --check` to review the switch, frequency, input timeout and transmit time limit offline. When ready to test, run `sudo systemctl start ht2usrp`. The bridge reads the settings when it connects, before each transmission and during transmission. Keep the radio on the same memory and avoid editing it while the service is running.
 4. Trigger a brief announcement from ASL3. Look for `TX start` and `TX off confirmed` and check the actual radio state. If the radio keeps transmitting, stop transmission at the radio immediately, restore the receive-only configuration, and investigate.
+
+### Verify reception and transmission
+
+```sh
+sudo journalctl -u ht2usrp -b -n 100 --no-pager -o short-precise
+sudo asterisk -rx 'usrp show'
+```
+
+- For simplex, receive a call, wait for `RX COS off`, transmit briefly, then check reception again after `TX off confirmed`. Calls that start on a busy simplex channel or while waiting for the last transmission to end are dropped. Start a fresh call once the channel is clear.
+- `TX start` marks audio output. `TX observed` means the radio reported transmission. Look for `TX off confirmed` after `TX end sent`. This can take around a second. Check the radio indicator and a separate receiver as well.
+- `Bridge online` reports `rx_calls`, `tx_calls` and durations for the current connection. Counts reset on reconnect. Expect the first summary after about a minute and one every ten minutes while idle.
 
 ## Troubleshooting
 
@@ -184,9 +197,24 @@ Skip this section for receive-only operation. Test under controlled conditions o
 | `invalid configuration` or exit status `78` | Run `ht2usrp --check` to locate the error. Check the file path and permissions. Make sure the service user can read the file. Restart the service manually after correcting the problem. |
 | No Bluetooth adapter found | Run `systemctl status bluetooth` and `ht2usrp bluetooth adapters`. Check that Bluetooth is on at the host. |
 | The radio appears paired but `Bridge ready` never appears | Run `ht2usrp bluetooth status`. Check the MAC address, adapter, and radio power. Disconnect other clients and read the most recent connection failure in the log. |
+| A manual probe works but the service reports `system D-Bus unavailable` | Run `systemctl show ht2usrp -p User -p DynamicUser`. Expect `ht2usrp` and `DynamicUser=no`. Check access with `sudo -u ht2usrp ht2usrp bluetooth adapters`. |
+| The local Bluetooth adapter fails to power on | Check `rfkill list bluetooth` and `sudo journalctl -u bluetooth -b -n 30`. If Bluetooth is soft-blocked and you intend to enable it, run `sudo rfkill unblock bluetooth` and retry. |
 | Only one of two radios connects | Make sure RX and TX have different addresses. Verify each pairing separately, then try a separate adapter for each radio. |
 | `RX COS on` appears but ASL3 receives no audio | Check the target node, whether `chan_usrp` is loaded, the order of the two ports, and the receive count in `usrp show`. |
 | Reception works but transmission does not | Check whether transmission is still disabled by default, the transmit frequency matches, and the simplex radio is busy. Review the log first and leave the transmit safeguards in place. |
+| `TX readback`, `radio memory changed` or `start_timeout=true` | Check the fixed memory, frequency and Bluetooth link. The bridge drops a call if the initial checks take too long. Save the log if this repeats. Increasing `watchdog_ms` will not extend the start deadline. |
+| Bluetooth channel numbers change | Leave `control_channel = 0` and `audio_channel = 0` to discover both channels on every connection. |
+
+### Raspberry Pi power and service account
+
+If available, run `vcgencmd get_throttled`. For example, `0x50000` indicates earlier undervoltage and throttling during this boot. Both flags were clear at the time of the query. Check the power supply and cable, then compare the kernel log with the time of the fault. The historical flags alone cannot explain a Bluetooth disconnect. [Raspberry Pi status flags](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled)
+
+```sh
+sudo journalctl -k -b --no-pager -o short-precise | grep -Ei 'under.?voltage|voltage normali[sz]ed|throttl'
+systemctl show ht2usrp -p User -p Group -p DynamicUser -p DropInPaths -p NRestarts -p MemoryCurrent -p MemoryPeak
+```
+
+The package uses `ht2usrp:ht2usrp`. If a personal account appears, inspect overrides with `systemctl cat ht2usrp`. Temporary overrides under `/run` disappear at reboot. Before changing the account, run `sudo -u ht2usrp ht2usrp --check` to verify access. Retest Bluetooth with transmission disabled.
 
 ### Scan or pair again
 
@@ -227,6 +255,6 @@ A service that was stopped will stay stopped. Run `sudo systemctl start ht2usrp`
 | Remove the program and service while keeping the configuration | `sudo apt remove ht2usrp` |
 | Also remove the package-managed configuration | `sudo apt purge ht2usrp` |
 
-Both options preserve Bluetooth pairings and user-created backups. Keep a separate copy of important settings outside `/etc/ht2usrp/`.
+Both options preserve Bluetooth pairings, user-created backups and the dedicated non-login account `ht2usrp`. Keep a separate copy of important settings outside `/etc/ht2usrp/`.
 
 [Configuration reference](docs/CONFIGURATION.md) · [简体中文](README.md) · [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
