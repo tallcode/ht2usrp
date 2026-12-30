@@ -49,7 +49,7 @@ async fn observe_audio(audio: &Stream, role: &str, purpose: SessionMode<'_>) -> 
                 0 | 3 => {
                     if count == 0 {
                         tracing::info!(
-                            "{role} RX audio start, SBC header={:02x?}",
+                            "{role} audio start, SBC header={:02x?}",
                             &body[..body.len().min(4)]
                         );
                     }
@@ -88,13 +88,48 @@ enum SessionMode<'a> {
     Setup,
 }
 
+/// Count completed bridges separately from attempts that never reached USRP.
+/// A failed reconnect does not count as a recovery until both radios and the
+/// USRP sockets are ready. These totals live for one process invocation.
+#[derive(Default)]
+struct Connections {
+    online_since: Cell<Option<Instant>>,
+    disconnects: u64,
+    connection_failures: u64,
+    consecutive_failures: u64,
+}
+
+impl Connections {
+    fn ready(&self, started: Instant) {
+        self.online_since.set(Some(started));
+        tracing::info!(
+            reconnects = self.disconnects,
+            connection_failures = self.connection_failures,
+            retries = self.consecutive_failures,
+            "Station connected"
+        );
+    }
+
+    fn failed(&mut self) -> &'static str {
+        if self.online_since.take().is_some() {
+            self.disconnects = self.disconnects.saturating_add(1);
+            self.consecutive_failures = 0;
+            "Disconnected"
+        } else {
+            self.connection_failures = self.connection_failures.saturating_add(1);
+            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+            "Connection failed"
+        }
+    }
+}
+
 async fn serve(
     cfg: &StationConfig,
     purpose: SessionMode<'_>,
     source: RadioEndpoint<'_>,
     output: RadioEndpoint<'_>,
     tx: &RefCell<Transmitter>,
-    online: &Cell<Option<Instant>>,
+    connections: &Connections,
 ) -> Result<()> {
     let SessionMode::Bridge(history) = purpose else {
         let seconds = if let SessionMode::Probe(n) = purpose {
@@ -119,7 +154,15 @@ async fn serve(
             },
         };
     };
-    bridge::run(cfg, source, output, tx, online, history).await
+    bridge::run(
+        cfg,
+        source,
+        output,
+        tx,
+        |start| connections.ready(start),
+        history,
+    )
+    .await
 }
 
 // The scope inside catch_unwind owns all parsers, codecs and queues. Never
@@ -196,7 +239,7 @@ async fn session(
     mut cfg: StationConfig,
     purpose: SessionMode<'_>,
     stop: &mut (impl Future<Output = ()> + Unpin),
-    online: &Cell<Option<Instant>>,
+    connections: &Connections,
 ) -> Result<DetectedModels> {
     let mut detected = DetectedModels::default();
     // Setup uses normal startup checks, but never opens USRP or keys a radio.
@@ -224,7 +267,7 @@ async fn session(
     let tx = RefCell::new(Transmitter::new(&cfg, Instant::now()));
     let bridge = async {
         if cfg.tx.is_none() {
-            return serve(&cfg, purpose, output, output, &tx, online).await;
+            return serve(&cfg, purpose, output, output, &tx, connections).await;
         }
         let mut rx = open_radio(
             "RX",
@@ -240,7 +283,7 @@ async fn session(
         tokio::select! {
             biased;
             r = rx.control.monitor(&rx.live) => r.context("RX control"),
-            r = serve(&cfg, purpose, source, output, &tx, online) => r,
+            r = serve(&cfg, purpose, source, output, &tx, connections) => r,
         }
     };
     // A control or audio failure tears down both halves. TX stays open
@@ -269,7 +312,7 @@ pub async fn test_links(cfg: &StationConfig) -> Result<DetectedModels> {
         resolved,
         SessionMode::Setup,
         &mut stop,
-        &Cell::new(None),
+        &Connections::default(),
     ))
     .await
 }
@@ -277,13 +320,20 @@ pub async fn test_links(cfg: &StationConfig) -> Result<DetectedModels> {
 #[derive(Default)]
 struct Backoff {
     failures: u32,
+    missing_pairings: u32,
 }
 impl Backoff {
     fn delay(&mut self, uptime: Duration, reason: Option<Inhibit>) -> Duration {
         let base = self.retry(uptime);
+        // A long D-Bus or adapter outage does not mean BlueZ has had time
+        // to load link keys. Apply the pairing grace to that fault alone.
+        if reason == Some(Inhibit::Pairing) {
+            self.missing_pairings = self.missing_pairings.saturating_add(1);
+        } else {
+            self.missing_pairings = 0;
+        }
         match reason {
-            // Give BlueZ a normal cold-boot grace period to load link keys.
-            Some(Inhibit::Pairing) if self.failures > 5 => Duration::from_secs(60),
+            Some(Inhibit::Pairing) if self.missing_pairings > 5 => Duration::from_secs(60),
             Some(Inhibit::RadioSettings) => Duration::from_secs(30),
             _ => base,
         }
@@ -292,6 +342,7 @@ impl Backoff {
     fn retry(&mut self, uptime: Duration) -> Duration {
         if uptime >= Duration::from_secs(60) {
             self.failures = 0;
+            self.missing_pairings = 0;
         }
         let delay = Duration::from_secs((1u64 << self.failures.min(5)).min(30));
         self.failures = self.failures.saturating_add(1);
@@ -324,7 +375,7 @@ pub async fn run(cfg: &StationConfig, probe: Option<u64>) -> Result<()> {
             resolved,
             SessionMode::Probe(seconds),
             &mut stop,
-            &Cell::new(None),
+            &Connections::default(),
         ))
         .await
         .map(|_| ());
@@ -336,8 +387,8 @@ pub async fn run(cfg: &StationConfig, probe: Option<u64>) -> Result<()> {
         cfg,
         &mut stop,
         crate::bluez::ready,
-        async |cfg, stop, online| {
-            session(cfg, SessionMode::Bridge(&history), stop, online)
+        async |cfg, stop, connections| {
+            session(cfg, SessionMode::Bridge(&history), stop, connections)
                 .await
                 .map(|_| ())
         },
@@ -354,18 +405,18 @@ async fn supervise<F: Future<Output = ()> + Unpin>(
     cfg: &StationConfig,
     stop: &mut F,
     prepare: impl AsyncFn(&StationConfig) -> Result<StationConfig>,
-    connect: impl AsyncFn(StationConfig, &mut F, &Cell<Option<Instant>>) -> Result<()>,
+    connect: impl AsyncFn(StationConfig, &mut F, &Connections) -> Result<()>,
 ) -> Result<()> {
     let mut retry = Backoff::default();
+    let mut connections = Connections::default();
     let mut session_id = 0u64;
     loop {
         session_id = session_id.wrapping_add(1);
-        let online = Cell::new(None);
         let started = Instant::now();
         let message = format!(
             "Connecting mode={:?} attempt={} rx={} tx={}",
             cfg.mode,
-            retry.failures.saturating_add(1),
+            connections.consecutive_failures.saturating_add(1),
             cfg.rx.address,
             cfg.output().address,
         );
@@ -378,11 +429,14 @@ async fn supervise<F: Future<Output = ()> + Unpin>(
                 result = timeout(BLUEZ_LIMIT, prepare(cfg)) =>
                     result.context("BlueZ startup timeout after 8s")?.context("BlueZ not ready")?,
             };
-            connect(resolved, stop, &online).await
+            connect(resolved, stop, &connections).await
         })
         .instrument(tracing::info_span!("session", session_id, tx = %cfg.output().address))
         .await;
-        let uptime = online.get().map_or(Duration::ZERO, |t| t.elapsed());
+        let uptime = connections
+            .online_since
+            .get()
+            .map_or(Duration::ZERO, |t| t.elapsed());
         let error = match result {
             Ok(()) => {
                 tracing::info!("Session stopped, bridge uptime={}s", uptime.as_secs());
@@ -392,11 +446,7 @@ async fn supervise<F: Future<Output = ()> + Unpin>(
         };
         let reason = error.downcast_ref::<Inhibit>();
         let delay = retry.delay(uptime, reason.copied());
-        let stage = if online.get().is_some() {
-            "Disconnected"
-        } else {
-            "Connection failed"
-        };
+        let stage = connections.failed();
         let message = format!(
             "{stage} mode={:?} rx={} tx={} elapsed={}s uptime={}s: {error:#}. Reconnecting in {}s",
             cfg.mode,
@@ -406,7 +456,13 @@ async fn supervise<F: Future<Output = ()> + Unpin>(
             uptime.as_secs(),
             delay.as_secs()
         );
-        tracing::warn!(session_id, reason=?reason, "{message}");
+        tracing::warn!(
+            session_id,
+            disconnects = connections.disconnects,
+            connection_failures = connections.connection_failures,
+            reason = ?reason,
+            "{message}"
+        );
         crate::service::status(&message);
         tokio::select! {
             _ = &mut *stop => return Ok(()),

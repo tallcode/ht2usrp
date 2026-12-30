@@ -207,6 +207,7 @@ async fn rejected_audio_does_not_pollute_the_next_burst() -> Result<()> {
         bitpool: 18,
         rx_packets: Cell::new(0),
         rx_errors: Cell::new(0),
+        rx_calls: Cell::default(),
     };
     let (audio, peer) = Stream::pair();
     let live = LiveRadioState::new(report(Instant::now()));

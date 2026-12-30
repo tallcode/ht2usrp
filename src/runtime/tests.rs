@@ -36,7 +36,7 @@ async fn probe_never_opens_usrp_or_transmits() -> Result<()> {
         radio,
         radio,
         &tx,
-        &Cell::new(None),
+        &Connections::default(),
     )
     .await?;
     assert!(timeout(TICK, peer.read(&mut [0; 32])).await.is_err());
@@ -61,8 +61,8 @@ async fn setup_checks_both_reports_and_never_keys() -> Result<()> {
         live: &dest,
     };
     let tx = RefCell::new(Transmitter::new(&cfg, Instant::now()));
-    let online = Cell::new(None);
-    serve(&cfg, SessionMode::Setup, source, sink, &tx, &online).await?;
+    let connections = Connections::default();
+    serve(&cfg, SessionMode::Setup, source, sink, &tx, &connections).await?;
     for stale in [&dest, &rx] {
         stale.report.set(StatusReport {
             activity: Default::default(),
@@ -70,7 +70,7 @@ async fn setup_checks_both_reports_and_never_keys() -> Result<()> {
             observed_at: Instant::now() - Duration::from_secs(4),
             status: RadioStatus::default(),
         });
-        let err = serve(&cfg, SessionMode::Setup, source, sink, &tx, &online)
+        let err = serve(&cfg, SessionMode::Setup, source, sink, &tx, &connections)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("status update timed out"));
@@ -78,7 +78,7 @@ async fn setup_checks_both_reports_and_never_keys() -> Result<()> {
     }
     assert!(timeout(TICK, peer.read(&mut [0; 32])).await.is_err());
     assert!(timeout(TICK, tx_peer.read(&mut [0; 32])).await.is_err());
-    assert!(online.get().is_none() && !tx.borrow().active());
+    assert!(connections.online_since.get().is_none() && !tx.borrow().active());
     Ok(())
 }
 #[tokio::test]
@@ -122,7 +122,7 @@ async fn duplex_loopback_audio_and_unkey() -> Result<()> {
     };
     let tx = RefCell::new(Transmitter::new(&cfg, Instant::now()));
     let mut audio = Encoder::new(18)?.encode(&SILENCE)?;
-    let online = Cell::new(None);
+    let connections = Connections::default();
     let history = Cell::default();
     let exercise = async {
         // TX echo, ACK, audio from the TX radio, and an unauthorized UDP source.
@@ -167,7 +167,7 @@ async fn duplex_loopback_audio_and_unkey() -> Result<()> {
     };
     tokio::select! {
         biased;
-        r = serve(&cfg, SessionMode::Bridge(&history), source, dest, &tx, &online) => r,
+        r = serve(&cfg, SessionMode::Bridge(&history), source, dest, &tx, &connections) => r,
         r = discard_tx_input(dest.audio) => r,
         r = timeout(Duration::from_secs(3), exercise) => r?,
     }
@@ -180,6 +180,44 @@ fn reconnect_backoff_is_bounded_and_resets_after_stability() {
         assert_eq!(policy.retry(Duration::from_secs(1)).as_secs(), seconds);
     }
     assert_eq!(policy.retry(Duration::from_secs(60)).as_secs(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_failures_and_recoveries_have_independent_totals() -> Result<()> {
+    let cfg = StationConfig::parse(include_str!("../../config/examples/simplex.toml"))?;
+    let attempts = Cell::new(0);
+    let observed = RefCell::new(Vec::new());
+    let mut stop = std::future::pending();
+    let work = supervise(
+        &cfg,
+        &mut stop,
+        async |cfg| {
+            let n = attempts.get() + 1;
+            attempts.set(n);
+            if n == 1 {
+                anyhow::bail!("system D-Bus unavailable");
+            }
+            Ok(cfg.clone())
+        },
+        async |_, _, connections| {
+            if matches!(attempts.get(), 2 | 4 | 5) {
+                anyhow::bail!("SDP L2CAP: Host is down");
+            }
+            connections.ready(Instant::now());
+            observed.borrow_mut().push((
+                connections.disconnects,
+                connections.connection_failures,
+                connections.consecutive_failures,
+            ));
+            if attempts.get() < 7 {
+                anyhow::bail!("RX control: Bluetooth connection closed");
+            }
+            Ok(())
+        },
+    );
+    timeout(Duration::from_secs(90), work).await??;
+    assert_eq!(&*observed.borrow(), &[(0, 2, 2), (1, 4, 2), (2, 4, 0)]);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]
@@ -199,7 +237,7 @@ async fn boot_delays_radio_timeout_flapping_and_recovery() -> Result<()> {
         }
     };
     let mut stop = std::future::pending();
-    let test = supervise(&cfg, &mut stop, prepare, async |station, _, online| {
+    let test = supervise(&cfg, &mut stop, prepare, async |station, _, connections| {
         let n = links.get();
         links.set(n + 1);
         match n {
@@ -210,11 +248,11 @@ async fn boot_delays_radio_timeout_flapping_and_recovery() -> Result<()> {
             }
             2 => panic!("simulated transport failure"),
             3 => {
-                online.set(Some(Instant::now()));
+                connections.ready(Instant::now());
                 anyhow::bail!("early disconnect")
             }
             4 => {
-                online.set(Some(Instant::now() - Duration::from_secs(61)));
+                connections.ready(Instant::now() - Duration::from_secs(61));
                 anyhow::bail!("power cycled after stable session")
             }
             _ => Ok(()),
@@ -325,12 +363,12 @@ async fn disrupt(fault: Fault) -> Result<()> {
         live: &tx,
     };
     let state = RefCell::new(Transmitter::new(&cfg, Instant::now()));
-    let online = Cell::new(None);
+    let connections = Connections::default();
     let history = Cell::default();
     let application = run_with_tx_cleanup(dest, &state, async {
         tokio::select! {
             r = discard_tx_input(&output) => r,
-            r = serve(&cfg, SessionMode::Bridge(&history), source, dest, &state, &online) => r,
+            r = serve(&cfg, SessionMode::Bridge(&history), source, dest, &state, &connections) => r,
         }
     });
     let radio = async {
@@ -432,7 +470,7 @@ async fn duplex_reconnect_rejects_old_voice_and_accepts_a_new_call() -> Result<(
             live: &tx,
         };
         let state = RefCell::new(Transmitter::new(&cfg, Instant::now()));
-        let online = Cell::new(None);
+        let connections = Connections::default();
         let app = run_with_tx_cleanup(
             dest,
             &state,
@@ -442,11 +480,11 @@ async fn duplex_reconnect_rejects_old_voice_and_accepts_a_new_call() -> Result<(
                 source,
                 dest,
                 &state,
-                &online,
+                &connections,
             ),
         );
         let peer = async {
-            while online.get().is_none() {
+            while connections.online_since.get().is_none() {
                 tokio::task::yield_now().await;
             }
             if session == 1 {
@@ -526,6 +564,19 @@ fn operator_faults_back_off_without_delaying_normal_cold_boot() {
         policy.delay(Duration::ZERO, Some(Inhibit::RadioSettings)),
         Duration::from_secs(30)
     );
+    for _ in 0..8 {
+        policy.delay(Duration::ZERO, None);
+    }
+    for _ in 0..5 {
+        assert_eq!(
+            policy.delay(Duration::ZERO, Some(Inhibit::Pairing)),
+            Duration::from_secs(30)
+        );
+    }
+    assert_eq!(
+        policy.delay(Duration::ZERO, Some(Inhibit::Pairing)),
+        Duration::from_secs(60)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -538,12 +589,12 @@ async fn unavailable_for_five_minutes_then_online() -> Result<()> {
         &cfg,
         &mut stop,
         async |cfg| Ok(cfg.clone()),
-        async |_, _, online| {
+        async |_, _, connections| {
             attempts.set(attempts.get() + 1);
             if start.elapsed() < Duration::from_secs(300) {
                 anyhow::bail!("radio still booting");
             }
-            online.set(Some(Instant::now()));
+            connections.ready(Instant::now());
             Ok(())
         },
     )

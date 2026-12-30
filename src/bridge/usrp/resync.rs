@@ -14,6 +14,7 @@ pub(super) struct Stamp {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Restart,
+    Interruption,
     Gap,
 }
 
@@ -29,17 +30,28 @@ impl Probe {
     // A zero can survive a few lost packets or a short, rejected burst.
     // A distant unrelated packet must not inherit its lower threshold.
     pub fn near_reset(self, seq: u32) -> bool {
-        self.kind == Kind::Restart && seq.wrapping_sub(self.last.seq) <= 8
+        self.kind != Kind::Gap && seq.wrapping_sub(self.last.seq) <= 8
     }
 
     pub fn update(previous: Option<Self>, next: Stamp, kind: Kind, voice: bool) -> Self {
         let prev = previous.filter(|p| p.kind == kind);
-        let from_zero = kind == Kind::Restart
+        // A replay inside a live reset run supplies no new tick, and
+        // cannot erase progress or extend the confirmation window.
+        if let Some(p) = prev.filter(|p| {
+            kind == Kind::Interruption
+                && (next.seq == p.last.seq || (p.from_zero && next.seq < p.last.seq))
+        }) {
+            return p;
+        }
+        let from_zero = kind != Kind::Gap
             && (next.seq == 0 || prev.is_some_and(|p| p.from_zero && p.near_reset(next.seq)));
         let consecutive = if !voice {
             0
         } else if let Some(p) = prev.filter(|p| {
-            next.seq == p.last.seq.wrapping_add(1)
+            // When deciding only whether to stop a live transmission,
+            // tolerate loss after zero. Admission always needs adjacent PCM.
+            let advancing = kind == Kind::Interruption && from_zero && next.seq > p.last.seq;
+            (advancing || next.seq == p.last.seq.wrapping_add(1))
                 && next.at.saturating_duration_since(p.last.at) < WINDOW
         }) {
             // A batch can contribute one tick, never erase prior live ticks.

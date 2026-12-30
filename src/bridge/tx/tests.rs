@@ -1,6 +1,7 @@
 use super::*;
 use crate::{bridge::rx::Receiver, config::Cos, radio::RadioStatus};
 
+mod radio_protection;
 mod sequence_regression;
 
 const VOICE: Frame = [23; 320];
@@ -379,6 +380,7 @@ fn released_tail_still_respects_maximum_tx_and_status_deadlines() {
     for (max_seconds, deadline) in [(1, t + ms(1000)), (10, t + STATUS_MAX_AGE)] {
         s.max_tx_seconds = max_seconds;
         for committed in [false, true] {
+            let deadline = if committed { deadline } else { t + START_LIMIT };
             let mut tx = Transmitter::new(&s, t);
             tx.on_usrp_packet(0, None, t, report(t), false);
             tx.on_usrp_packet(1, Some(VOICE), t, report(t), false);

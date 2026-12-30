@@ -17,12 +17,14 @@ use tracing::{info, warn};
 
 const STATUS_AND_VFO: &[u8] = &[1, 14];
 const WITH_SETTINGS: &[u8] = &[1, 5, 6, 14];
+const TX_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct ControlSession {
     guards: RadioGuards,
     socket: Stream,
     codec: GaiaCodec,
-    fallback_subscription: bool,
+    basic_subscription: bool,
+    expected_tx_hz: Option<u32>,
 }
 
 impl ControlSession {
@@ -31,12 +33,17 @@ impl ControlSession {
             guards: RadioGuards::new(role, probe),
             socket,
             codec: GaiaCodec::default(),
-            fallback_subscription: false,
+            basic_subscription: false,
+            expected_tx_hz: None,
         }
     }
 
-    pub fn validate_tx(&self, cfg: &StationConfig) -> Result<()> {
-        self.guards.validate_tx(cfg).context(Inhibit::RadioSettings)
+    pub fn validate_tx(&mut self, cfg: &StationConfig) -> Result<()> {
+        self.guards
+            .validate_tx(cfg)
+            .context(Inhibit::RadioSettings)?;
+        self.expected_tx_hz = cfg.tx_enabled.then_some(cfg.expected_tx_hz);
+        Ok(())
     }
 
     async fn next(&mut self) -> Result<(u16, Vec<u8>)> {
@@ -117,7 +124,19 @@ impl ControlSession {
             detected_model = detected.label(),
             "GET_DEV_INFO"
         );
-        self.request(REGISTER, WITH_SETTINGS).await?;
+        // This exact GET_DEV_INFO revision rejects settings/channel events.
+        // Keep polling both readbacks and probe other revisions normally.
+        self.basic_subscription = info.starts_with(&[1, 0x01, 0x07, 1, 0, 146]);
+        let events = if self.basic_subscription {
+            info!(
+                role = self.guards.role,
+                "Using status/VFO notifications with periodic settings and channel checks"
+            );
+            STATUS_AND_VFO
+        } else {
+            WITH_SETTINGS
+        };
+        self.request(REGISTER, events).await?;
         self.request(STATUS, &[]).await?;
         let settings = self.request(SETTINGS, &[]).await?;
         if let Err(e) = self.guards.verify_settings(&settings) {
@@ -163,9 +182,33 @@ impl ControlSession {
         if !self.guards.probe {
             self.guards.verify_freshness()?;
         }
-        Ok(LiveRadioState::new(
+        Ok(LiveRadioState::monitored(
             self.guards.report.context("no status")?,
         ))
+    }
+
+    /// Run on the same ordered stream as the idle polls. Firmware with only
+    /// status and VFO notifications can silently change the current memory.
+    async fn poll_tx(&mut self, live: &LiveRadioState, burst: Instant) -> Result<()> {
+        let expected = self.expected_tx_hz.context("TX not authorized")?;
+        let requested = Instant::now();
+        let settings = self.query(SETTINGS, &[], Some(live)).await?;
+        self.guards.verify_settings(&settings)?;
+        if live.burst.get() != Some(burst) {
+            return Ok(());
+        }
+        let ch = self.guards.memory_id()?;
+        let memory = self.query(CHANNEL, &[ch], Some(live)).await?;
+        self.guards.verify_memory(&memory)?;
+        if live.burst.get() != Some(burst) {
+            return Ok(());
+        }
+        // End with a fresh busy/slot observation after the memory read.
+        let status = self.query(STATUS, &[], Some(live)).await?;
+        self.guards
+            .validate_tx_snapshot(&settings, &status, expected)
+            .context(Inhibit::RadioSettings)?;
+        live.verified(burst, requested, Instant::now())
     }
 
     async fn poll(&mut self, phase: u8, live: &LiveRadioState) -> Result<()> {
@@ -181,6 +224,11 @@ impl ControlSession {
         // Do not pipeline commands. Some radios silently drop a second read
         // that arrives before the first reply has been sent.
         self.query(STATUS, &[], Some(live)).await?;
+        if live.burst.get().is_some() {
+            // A new preflight queued while STATUS was in flight. It already
+            // includes both readbacks and has a short deadline before keying.
+            return Ok(());
+        }
         if phase == 0 && self.guards.settings_available() {
             let data = self.query(SETTINGS, &[], Some(live)).await?;
             if !data.is_empty() || !self.guards.probe {
@@ -211,8 +259,8 @@ impl ControlSession {
         } else if code == REGISTER | REPLY && body.first().is_some_and(|&n| n != 0) {
             // Older firmware may reject the longer subscription. Never
             // require a REGISTER reply. Explicit readbacks remain mandatory.
-            if !self.fallback_subscription {
-                self.fallback_subscription = true;
+            if !self.basic_subscription {
+                self.basic_subscription = true;
                 warn!(
                     "{} extended notifications rejected, retrying status/VFO",
                     self.guards.role
@@ -243,10 +291,20 @@ impl ControlSession {
                     // Allow the radio to act on AudioEnd before polling.
                     next = tokio::time::Instant::now() + Duration::from_millis(80);
                 }
+                _ = live.start_tx.notified() => {
+                    if live.burst.get().is_some() {
+                        next = tokio::time::Instant::now();
+                    }
+                }
                 _ = tokio::time::sleep_until(next) => {
-                    self.poll(phase, live).await?;
-                    phase = (phase + 1) % 5;
-                    next = tokio::time::Instant::now() + Duration::from_secs(1);
+                    if let Some(burst) = live.burst.get() {
+                        self.poll_tx(live, burst).await.context("TX readback")?;
+                        next = tokio::time::Instant::now() + TX_CHECK_INTERVAL;
+                    } else {
+                        self.poll(phase, live).await?;
+                        phase = (phase + 1) % 5;
+                        next = tokio::time::Instant::now() + Duration::from_secs(1);
+                    }
                 }
                 packet = self.next() => {
                     let (code, body) = packet?;
@@ -257,5 +315,7 @@ impl ControlSession {
     }
 }
 
+#[cfg(test)]
+mod readback_tests;
 #[cfg(test)]
 mod tests;

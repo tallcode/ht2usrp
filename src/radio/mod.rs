@@ -3,9 +3,11 @@
 mod control;
 mod gaia;
 mod guards;
+mod live;
 
 use self::control::ControlSession;
 pub use self::guards::{RadioStatus, StatusReport};
+pub use self::live::LiveRadioState;
 
 use crate::{
     bluetooth::{self, Stream},
@@ -13,11 +15,8 @@ use crate::{
     model::{Model, ModelDetection, ModelMap},
 };
 use anyhow::{Context, Result};
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
-use tokio::{sync::Notify, time::sleep};
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
 use tracing::{info, warn};
 
 #[derive(Clone, Copy, Default)]
@@ -29,19 +28,6 @@ pub struct DetectedModels {
 fn format_bdaddr(address: [u8; 6]) -> String {
     let [f, e, d, c, b, a] = address;
     format!("{a:02X}:{b:02X}:{c:02X}:{d:02X}:{e:02X}:{f:02X}")
-}
-
-pub struct LiveRadioState {
-    pub report: Cell<StatusReport>,
-    pub refresh: Notify,
-}
-impl LiveRadioState {
-    pub fn new(report: StatusReport) -> Self {
-        Self {
-            report: Cell::new(report),
-            refresh: Notify::new(),
-        }
-    }
 }
 
 pub struct RadioSession {

@@ -110,7 +110,7 @@ async fn notification_fallback_and_legacy_initialization() -> Result<()> {
     };
     let models = ModelMap::default();
     tokio::try_join!(radio.initialize(&models), exchange)?;
-    assert!(radio.fallback_subscription);
+    assert!(radio.basic_subscription);
     assert_eq!(radio.guards.memory_id()?, 20);
     Ok(())
 }
@@ -368,7 +368,7 @@ async fn only_get_dev_info_is_used_for_model_detection() -> Result<()> {
         Model::{VrN7500, VrN7600},
         ModelDetection::*,
     };
-    // Synthetic IDs only. Neither entry is part of the default mapping.
+    // Custom entries coexist with the built-in product IDs.
     let models: ModelMap = toml::from_str("0x1234='vr-n7600'\ncompact-0x42='vr-n7600'")?;
     for (info, expected) in [
         (vec![0, 0, 1, 0, 0x92], Unknown),
@@ -377,6 +377,15 @@ async fn only_get_dev_info_is_used_for_model_detection() -> Result<()> {
         (vec![0, 44, 0x12, 0x34, 1, 0, 147], Identified(VrN7600)),
         (vec![0, 44, 0, 0x42, 1, 0, 147], Unknown),
         (vec![0, 44, 0, 1, 1, 0, 0x92], Identified(VrN7500)),
+        (
+            vec![0, 1, 1, 7, 1, 0, 146, 0, 0x60, 32],
+            Identified(VrN7600),
+        ),
+        (
+            vec![0, 1, 1, 7, 1, 0, 147, 0, 0x60, 32],
+            Identified(VrN7600),
+        ),
+        (vec![0, 7, 1, 0, 146], Unknown),
         (vec![0, 44, 0, 2, 1, 0, 0x92], Unsupported),
         (vec![0, 44, 0, 0, 1, 0, 147, 0, 0x60, 32], Unknown),
     ] {
@@ -387,7 +396,16 @@ async fn only_get_dev_info_is_used_for_model_detection() -> Result<()> {
             let exchange = async {
                 assert_eq!(remote.next().await?, (INFO, vec![3]));
                 remote.socket.write(&command(INFO | REPLY, &info)).await?;
-                assert_eq!(remote.next().await?, (REGISTER, WITH_SETTINGS.to_vec()));
+                let basic = info == [0, 1, 1, 7, 1, 0, 146, 0, 0x60, 32];
+                let events = if basic { STATUS_AND_VFO } else { WITH_SETTINGS };
+                assert_eq!(remote.next().await?, (REGISTER, events.to_vec()));
+                if basic {
+                    // A rejection of the basic set must not loop or skip readbacks.
+                    remote
+                        .socket
+                        .write(&command(REGISTER | REPLY, &[1]))
+                        .await?;
+                }
                 for (code, body) in [
                     (STATUS, vec![0, 0x80, 0x01, 0, 0]),
                     (SETTINGS, vec![0, 0, 1, 0]),

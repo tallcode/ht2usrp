@@ -1,5 +1,6 @@
 //! Concurrent RX and TX playout. The supervisor owns both radio connections.
 mod rx;
+mod stats;
 mod tx;
 pub(crate) mod usrp;
 use crate::{
@@ -52,6 +53,7 @@ struct Bridge<'a> {
     bitpool: u8,
     rx_packets: Cell<u64>,
     rx_errors: Cell<u64>,
+    rx_calls: Cell<stats::Calls>,
 }
 impl Bridge<'_> {
     fn update_rx_busy(&self, busy: bool) {
@@ -80,10 +82,16 @@ impl Bridge<'_> {
                     let now = Instant::now();
                     let status = source.live.report.get().status;
                     let frame = rx.tick(now, status, self.tx.borrow().muted(now));
-                    if usrp.keyed && !rx.keyed {
-                        tracing::info!("RX COS off");
-                    } else if !usrp.keyed && rx.keyed {
-                        tracing::info!("RX COS on");
+                    if usrp.keyed != rx.keyed {
+                        let mut calls = self.rx_calls.get();
+                        if rx.keyed {
+                            calls.start(now);
+                            tracing::info!(burst_id = calls.count, "RX COS on");
+                        } else {
+                            let elapsed = calls.finish(now).unwrap_or_default();
+                            tracing::info!(burst_id = calls.count, duration_ms = elapsed.as_millis(), "RX COS off");
+                        }
+                        self.rx_calls.set(calls);
                     }
                     if frame.is_some() || usrp.keyed {
                         usrp.send(frame.as_ref())?;
@@ -127,6 +135,14 @@ impl Bridge<'_> {
         mut bytes: &[u8],
     ) -> Result<Option<Action>> {
         let write_limit = Instant::now() + WRITE_LIMIT;
+        // Encoded 0x7e payload bytes are escaped. The second delimiter
+        // closes the first AOC packet even in a multi-packet prebuffer.
+        let mut until_first_packet = bytes
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, b)| **b == 0x7e)
+            .map_or(bytes.len(), |(pos, _)| pos + 1);
         while !bytes.is_empty() {
             let now = Instant::now();
             let rx_limit = source.fresh_report(now, "RX")?.observed_at + STATUS_MAX_AGE;
@@ -140,15 +156,19 @@ impl Bridge<'_> {
                 Err(stop) => return Ok(Some(stop)),
             };
             ensure!(now < write_limit, "audio write timeout");
+            let readback_limit = output.live.check_tx_write(now)?;
 
             // No await between the safety decision, the syscall, and marking
             // even a partial first write for cleanup if the session is lost.
             if let Some(n) = output.audio.try_write(bytes)? {
-                self.tx.borrow_mut().on_voice_written();
+                until_first_packet = until_first_packet.saturating_sub(n);
+                self.tx
+                    .borrow_mut()
+                    .on_voice_write(now, until_first_packet == 0);
                 bytes = &bytes[n..];
                 continue;
             }
-            let deadline = write_limit.min(tx_limit).min(rx_limit);
+            let deadline = write_limit.min(tx_limit).min(rx_limit).min(readback_limit);
             // Readiness can win a timeout race. Always recheck the time and
             // both live reports before trying again, including short writes.
             if let Ok(result) = timeout_at(deadline.into(), output.audio.wait_writable()).await {
@@ -169,7 +189,9 @@ impl Bridge<'_> {
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut encoder = None;
         let start = Instant::now();
-        let mut last_summary = start;
+        let mut summary = stats::Summary::new(start);
+        let mut active = false;
+        let mut last_rx = (0, 0, 0);
         let mut tx_frames = 0u64;
 
         loop {
@@ -179,34 +201,44 @@ impl Bridge<'_> {
             // A blocked query on either half must not leave the other keyed.
             source.fresh_report(now, "RX")?;
             let report = output.fresh_report(now, "TX")?;
-            if now.duration_since(last_summary) >= Duration::from_secs(60) {
-                self.tx.borrow().log_usrp_stats();
+            let rx_calls = self.rx_calls.get();
+            let rx = (rx_calls.count, self.rx_packets.get(), self.rx_errors.get());
+            if summary.due(now, active || self.busy.get() || rx != last_rx) {
+                let tx = self.tx.borrow();
+                tx.log_usrp_stats();
                 let decoded = self.rx_packets.get();
                 let invalid = self.rx_errors.get();
                 let error_percent = 100.0 * invalid as f64 / (decoded + invalid).max(1) as f64;
                 tracing::info!(
                     uptime_s = now.duration_since(start).as_secs(),
+                    rx_calls = rx_calls.count, rx_duration_ms = rx_calls.total(now).as_millis(),
                     rx_packets = decoded, rx_decode_errors = invalid, rx_error_percent = %format_args!("{error_percent:.2}"),
                     tx_frames,
+                    tx_calls = tx.stats.calls.count,
+                    tx_duration_ms = tx.stats.calls.total(now).as_millis(),
+                    tx_confirmed = tx.stats.confirmed,
+                    tx_release_retries = tx.stats.retries,
                     rejected_udp = downlink.rejected,
-                    tx_queue = self.tx.borrow().queued_frames(),
-                    tx_safety_stops = self.tx.borrow().safety_stops,
+                    tx_queue = tx.queued_frames(),
+                    tx_safety_stops = tx.safety_stops,
                     rx_status_ms = now
                         .duration_since(source.live.report.get().observed_at)
                         .as_millis(),
                     tx_status_ms = now.duration_since(report.observed_at).as_millis(),
                     "Bridge online"
                 );
-                last_summary = now;
+                active = false;
+                last_rx = rx;
             }
             let mut action = {
                 let mut tx = self.tx.borrow_mut();
-                tx.on_usrp_batch(&mut downlink, now, report, self.busy.get())?;
+                active |= tx.on_usrp_batch(&mut downlink, now, report, self.busy.get())?;
                 let action = tx.prepare(now, report, self.busy.get());
                 // A cancelled or partially written audio packet must not
                 // become eligible again when the next UDP socket opens.
                 history.set(tx.history());
-                action
+                active |= action != Action::Idle;
+                tx.gate_voice(action, output.live, now)?
             };
             if let Action::Voice(count) = action {
                 if encoder.is_none() {
@@ -233,6 +265,7 @@ impl Bridge<'_> {
                         .await
                         .context("TX AudioEnd")?;
                     self.tx.borrow_mut().on_audio_end_sent(Instant::now());
+                    output.live.tx_ready(None, Instant::now())?;
                     encoder = None;
                     output.live.refresh.notify_one();
                 }
@@ -246,7 +279,7 @@ pub async fn run(
     source: RadioEndpoint<'_>,
     output: RadioEndpoint<'_>,
     tx: &RefCell<Transmitter>,
-    online: &Cell<Option<Instant>>,
+    online: impl FnOnce(Instant),
     history: &Cell<SequenceHistory>,
 ) -> Result<()> {
     let bridge = Bridge {
@@ -255,13 +288,14 @@ pub async fn run(
         bitpool: cfg.output().bitpool(),
         rx_packets: Cell::new(0),
         rx_errors: Cell::new(0),
+        rx_calls: Cell::default(),
     };
     let usrp = Usrp::open(cfg)?;
     let downlink = usrp.downlink()?;
     // The idle interval begins when USRP opens, including after a slow duplex setup.
     let start = Instant::now();
     *tx.borrow_mut() = Transmitter::with_history(cfg, start, history.get());
-    online.set(Some(start));
+    online(start);
     crate::service::status(&format!(
         "Bridge ready {:?} RX={} TX={} TX enabled={}",
         cfg.mode,
@@ -270,13 +304,16 @@ pub async fn run(
         cfg.tx_enabled
     ));
     tracing::info!(
-        "Bridge ready mode={:?} rx={} tx={} tx_enabled={} bitpool={} prebuffer_ms={}",
+        "Bridge ready mode={:?} rx={} tx={} tx_enabled={} bitpool={} prebuffer_ms={} expected_tx_hz={} watchdog_ms={} max_tx_seconds={}",
         cfg.mode,
         cfg.rx.address,
         cfg.output().address,
         cfg.tx_enabled,
         cfg.output().bitpool(),
-        cfg.output().prebuffer_ms()
+        cfg.output().prebuffer_ms(),
+        cfg.expected_tx_hz,
+        cfg.watchdog_ms,
+        cfg.max_tx_seconds
     );
 
     tokio::select! {

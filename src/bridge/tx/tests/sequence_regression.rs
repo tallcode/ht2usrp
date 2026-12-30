@@ -557,3 +557,167 @@ fn consecutive_losses_after_zero_need_a_fresh_live_pair() {
         assert_eq!(tx.next_voice_frame(), VOICE);
     }
 }
+
+#[test]
+fn reset_while_waiting_for_off_never_keys_halfway_through_the_new_call() {
+    let t = Instant::now();
+    for duplex in [false, true] {
+        for first in [60, 1_000] {
+            for seqs in [&[0, 1, 2][..], &[1, 0, 2], &[1, 2], &[0, 2], &[2]] {
+                let mut tx = keyed(&cfg(duplex), t);
+                unkey(&mut tx, t + ms(20), 2);
+                expect_frame(&mut tx, t + ms(20), SILENCE);
+                assert_eq!(tx.tick(t + ms(40), report(t), false), Action::End);
+                tx.on_audio_end_sent(t + ms(40));
+
+                // Duplicate or backward voices are still evidence of a talker.
+                // OFF may arrive after several hundred milliseconds on N7600.
+                let mut now = t + ms(first);
+                for &seq in seqs {
+                    voice(&mut tx, now, seq);
+                    expect_idle(&mut tx, now);
+                    now += ms(20);
+                }
+                assert_eq!(tx.tick(now, off_poll(now), false), Action::Idle);
+                for seq in 3..=30 {
+                    voice(&mut tx, now, seq);
+                    expect_idle(&mut tx, now);
+                    now += ms(20);
+                }
+                unkey(&mut tx, now, 31);
+                voice(&mut tx, now + ms(20), 32);
+                expect_frame(&mut tx, now + ms(20), VOICE);
+            }
+        }
+    }
+}
+
+#[test]
+fn active_reset_stops_even_when_the_last_sequence_is_small() {
+    let t = Instant::now();
+    for last in [1, 2, 3] {
+        for seqs in [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]] {
+            if seqs[1] > last {
+                continue;
+            }
+            let mut tx = after_unkey(last - 1, t - ms(500), false);
+            voice(&mut tx, t, last);
+            expect_frame(&mut tx, t, VOICE);
+            for (index, seq) in seqs.into_iter().enumerate() {
+                let now = t + ms(u64::from(seq + 1) * 20);
+                tx.on_usrp_packet(seq, Some(OLD), now, report(now), false);
+                if index < 2 {
+                    expect_frame(&mut tx, now, SILENCE);
+                } else {
+                    assert_eq!(
+                        tx.tick(now, report(now), false),
+                        Action::End,
+                        "last={last} reset={seqs:?}"
+                    );
+                    assert_eq!(tx.queued_frames(), 0);
+                    tx.on_audio_end_sent(now);
+                    expect_remainder_rejected(&mut tx, now, seq + 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_zero_cannot_erase_a_reordered_next_speaker() {
+    let t = Instant::now();
+    let mut tx = keyed(&cfg(false), t);
+    // The next speaker's first packet precedes the unkey. A duplicate
+    // from the first speaker must not replace the pending gap metadata.
+    voice(&mut tx, t + ms(20), 3);
+    voice(&mut tx, t + ms(20), 0);
+    unkey(&mut tx, t + ms(40), 2);
+    expect_frame(&mut tx, t + ms(40), SILENCE);
+    let end = t + ms(60);
+    assert_eq!(tx.tick(end, report(end), false), Action::End);
+    tx.on_audio_end_sent(end);
+    expect_remainder_rejected(&mut tx, end, 4);
+}
+
+#[test]
+fn repeated_voice_does_not_restart_interruption_evidence() {
+    let t = Instant::now();
+    for duplicate in [0, 1] {
+        let mut tx = keyed(&cfg(false), t);
+        for (delay, seq) in [(20, 0), (40, 1), (60, duplicate)] {
+            voice(&mut tx, t + ms(delay), seq);
+            expect_frame(&mut tx, t + ms(delay), SILENCE);
+        }
+        let end = t + ms(80);
+        voice(&mut tx, end, 2);
+        assert_eq!(tx.tick(end, report(end), false), Action::End);
+    }
+}
+
+#[test]
+fn reconnect_after_overlap_with_a_short_call_never_replays_its_tail() {
+    let t = Instant::now();
+    let config = cfg(true);
+    let mut previous = keyed(&config, t);
+    unkey(&mut previous, t + ms(20), 2);
+    // ASL restarts while the preceding call is still draining.
+    voice(&mut previous, t + ms(20), 0);
+    expect_frame(&mut previous, t + ms(20), SILENCE);
+    let sent = t + ms(40);
+    assert_eq!(previous.tick(sent, report(sent), false), Action::End);
+    previous.on_audio_end_sent(sent);
+    assert!(previous.guard.blocked(sent, ms(400)));
+    let reconnect = t + ms(500);
+    let mut tx = Transmitter::with_history(&config, reconnect, previous.history());
+    // Lose 1. Duplicate 2 just before the reconnect guard expires and
+    // cross the previous high immediately afterwards.
+    for seq in 2..=30 {
+        let at = reconnect + ms(390 + 20 * u64::from(seq - 2));
+        voice(&mut tx, at, seq);
+        expect_idle(&mut tx, at);
+    }
+    unkey(&mut tx, reconnect + ms(970), 31);
+    voice(&mut tx, reconnect + ms(990), 32);
+    expect_frame(&mut tx, reconnect + ms(990), VOICE);
+}
+
+#[test]
+fn an_ignored_voice_during_stale_status_cannot_resume_on_status_refresh() {
+    let t = Instant::now();
+    let mut tx = after_unkey(2, t, false);
+    let start = t + STATUS_MAX_AGE;
+    tx.on_usrp_packet(1, Some(OLD), start, report(t), false);
+    for seq in 2..=8 {
+        let at = start + ms(20 * u64::from(seq - 1));
+        voice(&mut tx, at, seq);
+        expect_idle(&mut tx, at);
+    }
+    let next = start + ms(540);
+    voice(&mut tx, next, 9);
+    expect_frame(&mut tx, next, VOICE);
+}
+
+#[test]
+fn n7600_prebuffer_reset_discards_both_talkers_before_any_audio_write() {
+    let t = Instant::now();
+    let mut station = cfg(false);
+    station.rx.model = Some(crate::config::Model::VrN7600);
+    let mut tx = keyed(&station, t);
+    voice(&mut tx, t + ms(20), 2);
+    for seq in 0..=20 {
+        let now = t + ms(40 + 20 * u64::from(seq));
+        tx.on_usrp_packet(seq, Some(OLD), now, report(now), false);
+        assert_eq!(tx.tick(now, report(now), false), Action::Idle);
+        if seq >= 2 {
+            assert_eq!(tx.queued_frames(), 0);
+            assert_eq!(tx.cleanup(report(now)), Cleanup::None);
+        }
+    }
+    let now = t + ms(460);
+    unkey(&mut tx, now, 21);
+    voice(&mut tx, now + ms(20), 22);
+    unkey(&mut tx, now + ms(40), 23);
+    assert_eq!(tx.tick(now + ms(40), report(now), false), Action::Voice(2));
+    assert_eq!(tx.next_voice_frame(), VOICE);
+    assert_eq!(tx.next_voice_frame(), SILENCE);
+}

@@ -46,8 +46,8 @@ pub(crate) enum Decision {
     Reordered,
     // An earlier unkey arrived after the next speaker's first voice.
     EndAndBlock,
-    // Live audio stopped progressing and a new counter is advancing below it.
-    Interrupt,
+    // A restarted counter may already have crossed the old one.
+    Interrupt { previous: u32 },
 }
 
 #[derive(Default)]
@@ -55,6 +55,9 @@ pub(crate) struct Sequence {
     history: SequenceHistory,
     restored: bool,
     probe: Option<Probe>,
+    // Stop-only evidence cannot replace a held gap. Otherwise a stale
+    // zero between a new speaker and the preceding unkey loses the boundary.
+    interruption: Option<Probe>,
     // All datagrams drained together share one time budget.
     batch: Option<(Instant, Stamp)>,
     stats: Counters,
@@ -87,10 +90,11 @@ impl Sequence {
 
     pub fn cancel_pending(&mut self) {
         self.probe = None;
+        self.interruption = None;
     }
 
     fn commit(&mut self, p: Stamp) {
-        self.probe = None;
+        self.cancel_pending();
         self.restored = false;
         self.history.last = Some(p);
         if self.history.previous_high.is_some_and(|h| p.seq >= h) {
@@ -154,6 +158,18 @@ impl Sequence {
         }
     }
 
+    fn interrupted(&mut self, p: Stamp, rollback: bool) -> bool {
+        let previous = self
+            .interruption
+            .filter(|q| p.at.saturating_duration_since(q.last.at) < WINDOW);
+        if !rollback && !previous.is_some_and(|q| q.near_reset(p.seq)) {
+            return false;
+        }
+        let next = Probe::update(previous, p, Kind::Interruption, true);
+        self.interruption = Some(next);
+        next.confirmed(true)
+    }
+
     pub fn observe(
         &mut self,
         seq: u32,
@@ -172,9 +188,8 @@ impl Sequence {
         let backward = delta > HALF_RANGE;
         let zero = seq == 0 && last.seq != u32::MAX && (last.seq != 0 || can_reset);
         let continuing = self.probe.is_some_and(|prev| prev.near_reset(seq));
-        // Preserve the live stream when duplicate 0,1 arrive while sending.
-        // Without zero, a distant rollback needs three distinct live ticks.
-        // A short backwards step is ordinary duplication or reordering.
+        // A short backwards step alone is ordinary reordering. A sequence
+        // advancing from zero can catch up with a short call in three ticks.
         let ticks = at.saturating_duration_since(last.at).as_nanos() / TICK.as_nanos();
         // A real restart cannot already be tens of thousands of frames
         // into a new stream a few milliseconds after our previous packet.
@@ -184,25 +199,18 @@ impl Sequence {
             && delta > super::BATCH_LIMIT as u32
             && delta != HALF_RANGE
             && plausible_restart;
+        // A rollback to 0 or 1 can start stop-only evidence even for a
+        // short call. Check the third live tick before delivering last+1.
+        if matches!(phase, Phase::Active)
+            && voice
+            && plausible_restart
+            && self.interrupted(p, backward && (seq <= 1 || rollback))
+        {
+            return Decision::Interrupt { previous: last.seq };
+        }
         let live_candidate = self.probe.is_some_and(|prev| {
             prev.kind == Kind::Restart && at.saturating_duration_since(prev.last.at) < WINDOW
         });
-        if matches!(phase, Phase::Active)
-            && voice
-            && (zero || continuing || rollback)
-            && (backward || delta == 0)
-            && last.seq > 2
-            && plausible_restart
-        {
-            // Never admit a new talker across an active TX. One stale zero,
-            // or even a repeated pair, must not interrupt valid speech.
-            let next = Probe::update(self.probe, p, Kind::Restart, true);
-            self.probe = Some(next);
-            if next.confirmed(true) {
-                return Decision::Interrupt;
-            }
-            return self.reject(p, voice);
-        }
         if idle && (zero || continuing || (rollback && !live_candidate)) {
             return self.restart(last, p, voice, can_reset);
         }

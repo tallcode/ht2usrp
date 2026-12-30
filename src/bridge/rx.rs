@@ -176,6 +176,27 @@ mod tests {
     }
 
     #[test]
+    fn status_closes_before_audio_end_without_losing_verified_pcm() -> Result<()> {
+        let now = Instant::now();
+        let idle = RadioStatus::default();
+        let mut receiving = idle;
+        receiving.rx = true;
+        receiving.sq = true;
+        let packet = Encoder::new(18)?.encode(&VOICE)?;
+        assert_eq!(&packet[2..5], &[0x9c, 0x71, 0x12]);
+        for mode in [Cos::Audio, Cos::Sq, Cos::InRx, Cos::Both] {
+            let mut rx = Receiver::new(mode);
+            rx.feed(&packet, now, receiving, false, |r| r.map(drop))?;
+            rx.feed(&END[..4], now + ms(1), idle, false, |r| r.map(drop))?;
+            rx.feed(&END[4..], now + ms(2), idle, false, |r| r.map(drop))?;
+            assert_ne!(rx.tick(now + ms(20), idle, false).unwrap(), SILENCE);
+            assert_eq!(rx.tick(now + ms(40), idle, false), None);
+            assert!(!rx.busy());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rx_hold_drains_only_verified_tail() {
         let t = Instant::now();
         let mut rx = Receiver::new(Cos::Audio);

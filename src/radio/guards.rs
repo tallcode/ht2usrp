@@ -418,12 +418,33 @@ impl RadioGuards {
         if !cfg.tx_enabled {
             return Ok(());
         }
+        self.validate_frequency(cfg.expected_tx_hz)
+    }
+
+    pub(super) fn validate_tx_snapshot(
+        &self,
+        settings: &[u8],
+        status: &[u8],
+        expected_tx_hz: u32,
+    ) -> Result<()> {
+        // An old full ID or a notification does not resolve a pair of
+        // ambiguous short replies in the current preflight.
+        ensure!(
+            status.len() >= 4
+                || settings.len() >= 10
+                || self.channel_count.is_some_and(|n| n <= 16),
+            "TX readback missing upper channel bits"
+        );
+        self.validate_frequency(expected_tx_hz)
+    }
+
+    fn validate_frequency(&self, expected_tx_hz: u32) -> Result<()> {
         let memory = self.memory.context("no TX memory")?;
         ensure!(
             self.verified_channel()? == memory.id,
             "unverified TX memory"
         );
-        memory.validate_tx(cfg.expected_tx_hz)
+        memory.validate_tx(expected_tx_hz)
     }
 
     pub(super) fn event(&mut self, data: &[u8]) -> Result<()> {

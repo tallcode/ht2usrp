@@ -40,6 +40,7 @@ fn bridge(tx: &RefCell<Transmitter>) -> Bridge<'_> {
         bitpool: 18,
         rx_packets: Cell::new(0),
         rx_errors: Cell::new(0),
+        rx_calls: Cell::default(),
     }
 }
 

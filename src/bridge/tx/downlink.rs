@@ -40,9 +40,14 @@ impl Transmitter {
         now: Instant,
         report: StatusReport,
         rx_busy: bool,
-    ) -> anyhow::Result<()> {
-        downlink
-            .receive(|packet| self.on_usrp_packet(packet.seq, packet.voice, now, report, rx_busy))
+    ) -> anyhow::Result<bool> {
+        let rejected = downlink.rejected;
+        let mut received = false;
+        downlink.receive(|packet| {
+            received = true;
+            self.on_usrp_packet(packet.seq, packet.voice, now, report, rx_busy)
+        })?;
+        Ok(received || rejected != downlink.rejected)
     }
 
     pub fn on_usrp_packet(
@@ -88,6 +93,9 @@ impl Transmitter {
             self.guard.reject(now);
         }
         let can_reset = idle && expired && !blocked;
+        let unavailable = idle
+            && (self.busy(report, rx_busy)
+                || now.saturating_duration_since(report.observed_at) >= STATUS_MAX_AGE);
         let decision = self
             .sequence
             .observe(seq, frame.is_some(), now, phase, can_reset);
@@ -100,26 +108,31 @@ impl Transmitter {
         };
         match decision {
             Decision::Ignore => {
-                // A small rollback could be a reset without zero. Remember
-                // a busy start even before a restart can be established.
-                if idle && packet.frame.is_some() && self.busy(report, rx_busy) {
+                // The rejected number can be the start of a restarted ASL
+                // call. Never join it when OFF arrives or RX becomes idle,
+                // even if its counter has just passed the previous unkey.
+                if packet.frame.is_some() && (matches!(phase, Phase::Ending) || unavailable) {
                     self.guard.reject(now);
                     self.pending = None;
                 }
             }
-            Decision::Interrupt => {
-                warn!("TX stopped: ASL counter restarted during active speech");
+            Decision::Interrupt { previous } => {
+                warn!(
+                    previous,
+                    seq, "TX stopped: possible ASL sequence reset during active speech"
+                );
                 self.safety_stop(now, true);
             }
             Decision::Hold { restart } => {
-                let busy = idle
-                    && (self.busy(report, rx_busy)
-                        || now.saturating_duration_since(report.observed_at) >= STATUS_MAX_AGE);
-                if (restart && !can_reset) || busy || matches!(phase, Phase::Ending) || blocked {
+                if (restart && !can_reset)
+                    || unavailable
+                    || matches!(phase, Phase::Ending)
+                    || blocked
+                {
                     if !blocked {
                         tracing::debug!(
                             restart,
-                            busy,
+                            unavailable,
                             seq,
                             "TX inhibited during USRP confirmation"
                         );
@@ -207,11 +220,9 @@ impl Transmitter {
                 TxState::Sending(burst) => TxState::Draining(burst),
                 TxState::Prebuffering {
                     burst,
-                    rx_busy_count,
                     released: false,
                 } => TxState::Prebuffering {
                     burst,
-                    rx_busy_count,
                     released: true,
                 },
                 _ => return,
@@ -242,10 +253,10 @@ impl Transmitter {
                 self.state = TxState::Prebuffering {
                     burst: Burst {
                         started_at: now,
+                        rx_busy_count: report.activity.rx_busy_count,
                         tx_observed: false,
                         tx_stop_count: report.activity.tx_stop_count,
                     },
-                    rx_busy_count: report.activity.rx_busy_count,
                     released: false,
                 };
             }
